@@ -1,0 +1,339 @@
+//! DeskMouse 守护引擎子命令（125Hz 主循环、配置热重载、500ms 状态原子写、`SetConsoleCtrlHandler` 优雅退出）。
+
+use std::fs;
+use std::io::{self, Stdout};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TryRecvError;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use desk_core::clock::{format_utc_iso8601, Clock, SystemClock};
+use desk_core::coexistence::SteamWatcher;
+use desk_core::config::{ConfigStore, SteamCoexistenceMode};
+use desk_core::input::radial::{IRadialMenuHost, NullRadialMenuHost};
+use desk_core::input::vhf::CompositeInputInjector;
+use desk_core::runtime::{DeskMouseEngine, DeskMouseEngineOptions, RuntimeStatusStore};
+use desk_platform_win::process::install_console_ctrl_handler;
+use desk_platform_win::sdl3::Sdl3ControllerBackend;
+use desk_platform_win::steam_probe::WinSteamProcessProbe;
+use desk_platform_win::timer::HighResolutionTimerGuard;
+use desk_platform_win::vhf_client::WinVhfHidClient;
+use desk_platform_win::win32_injector::Win32InputInjector;
+
+use crate::control::{
+    spawn_control_reader, ControlChannelMsg, ControlCommand, ControlEvent, LogLevel,
+    NdjsonEventSink, NdjsonRadialMenuHost,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(8);
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const CONFIG_DEBOUNCE: Duration = Duration::from_millis(300);
+const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// 守护进程启动选项。
+#[derive(Debug, Clone)]
+pub struct DaemonOptions {
+    pub config_path: PathBuf,
+    pub status_path: PathBuf,
+    pub control_stdin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileFingerprint {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    content: Vec<u8>,
+}
+
+impl FileFingerprint {
+    fn capture(path: &Path) -> Self {
+        let Ok(meta) = fs::metadata(path) else {
+            return Self {
+                exists: false,
+                len: 0,
+                modified: None,
+                content: Vec::new(),
+            };
+        };
+
+        let len = meta.len();
+        let modified = meta.modified().ok();
+        let content = fs::read(path).unwrap_or_default();
+        Self {
+            exists: true,
+            len,
+            modified,
+            content,
+        }
+    }
+}
+
+/// 基于 mtime/大小/内容轮询（约 250ms）+ 300ms 防抖的配置文件热重载监控器。
+pub struct ConfigFileWatcher {
+    path: PathBuf,
+    poll_interval: Duration,
+    debounce: Duration,
+    last_poll: Instant,
+    last_observed: FileFingerprint,
+    last_applied: FileFingerprint,
+    pending_since: Option<Instant>,
+}
+
+impl ConfigFileWatcher {
+    /// 创建配置文件监控器并记录当前基线指纹。
+    pub fn new(path: impl Into<PathBuf>, poll_interval: Duration, debounce: Duration) -> Self {
+        let path = path.into();
+        let baseline = FileFingerprint::capture(&path);
+        Self {
+            path,
+            poll_interval,
+            debounce,
+            last_poll: Instant::now(),
+            last_observed: baseline.clone(),
+            last_applied: baseline,
+            pending_since: None,
+        }
+    }
+
+    /// 显式刷新当前基线（用于主动 `reload` 命令之后）。
+    pub fn refresh_baseline(&mut self) {
+        let current = FileFingerprint::capture(&self.path);
+        self.last_observed = current.clone();
+        self.last_applied = current;
+        self.pending_since = None;
+        self.last_poll = Instant::now();
+    }
+
+    /// 轮询一次文件状态；当变化通过防抖窗口时返回 `true`。
+    pub fn poll_should_reload(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.last_poll) >= self.poll_interval {
+            self.last_poll = now;
+            let current = FileFingerprint::capture(&self.path);
+            if current != self.last_observed {
+                self.last_observed = current;
+                self.pending_since = Some(now);
+            }
+        }
+
+        let Some(since) = self.pending_since else {
+            return false;
+        };
+
+        if now.duration_since(since) < self.debounce {
+            return false;
+        }
+
+        self.pending_since = None;
+        if self.last_observed != self.last_applied {
+            self.last_applied = self.last_observed.clone();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// 运行原生守护进程主循环直到收到退出信号、`shutdown` 命令或 `stdin` EOF。
+pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
+    let _timer_guard = HighResolutionTimerGuard::begin_1ms();
+
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let cleanup_done = Arc::new(AtomicBool::new(false));
+    let _ctrl_guard = install_console_ctrl_handler(stop_requested.clone(), cleanup_done.clone());
+
+    let config_store = ConfigStore::new(&options.config_path);
+    let status_store_engine = RuntimeStatusStore::new(&options.status_path);
+    let status_store_heartbeat = RuntimeStatusStore::new(&options.status_path);
+
+    let backend = Sdl3ControllerBackend::new(None);
+    let haptic_feedback = backend.haptic_feedback_trait();
+    let injector = CompositeInputInjector::new(WinVhfHidClient::new(), Win32InputInjector::new());
+    let steam_watcher = SteamWatcher::new(WinSteamProcessProbe, SteamCoexistenceMode::OffWhileSteam);
+
+    let sink: Option<Arc<NdjsonEventSink<Stdout>>> = if options.control_stdin {
+        Some(Arc::new(NdjsonEventSink::new(io::stdout())))
+    } else {
+        None
+    };
+
+    let radial_host_ndjson: Option<Arc<NdjsonRadialMenuHost<Stdout>>> = sink
+        .as_ref()
+        .map(|s| Arc::new(NdjsonRadialMenuHost::new(s.clone(), Vec::new())));
+
+    let radial_host_trait: Arc<dyn IRadialMenuHost> = match radial_host_ndjson {
+        Some(ref host) => host.clone(),
+        None => Arc::new(NullRadialMenuHost),
+    };
+
+    let engine_options = DeskMouseEngineOptions {
+        poll_interval_ms: 8,
+        enable_config_watcher: true,
+        config_watcher_debounce_ms: 300,
+        write_runtime_status: true,
+        stop_timeout_ms: 2000,
+        use_high_resolution_timer: true,
+    };
+
+    let clock = Arc::new(SystemClock::new());
+    let mut engine = DeskMouseEngine::new(
+        config_store,
+        backend,
+        injector,
+        steam_watcher,
+        Some(status_store_engine),
+        engine_options,
+        clock.clone(),
+        haptic_feedback,
+        radial_host_trait,
+    )?;
+
+    let last_status_write_at = Arc::new(std::sync::Mutex::new(Instant::now()));
+
+    {
+        let sink_cb = sink.clone();
+        let write_ts = last_status_write_at.clone();
+        engine.set_status_changed_callback(move |status| {
+            if let Ok(mut guard) = write_ts.lock() {
+                *guard = Instant::now();
+            }
+            if let Some(ref s) = sink_cb {
+                s.emit(&ControlEvent::Status {
+                    status: status.clone(),
+                });
+            }
+        });
+    }
+
+    engine.start()?;
+    if let Some(ref host) = radial_host_ndjson {
+        host.set_items(engine.current_config().right_trigger_hold.radial_menu.items.clone());
+    }
+
+    let mut config_watcher = ConfigFileWatcher::new(
+        &options.config_path,
+        CONFIG_POLL_INTERVAL,
+        CONFIG_DEBOUNCE,
+    );
+
+    let control_rx = if options.control_stdin {
+        let rx = spawn_control_reader(io::stdin());
+        if let Some(ref s) = sink {
+            s.emit(&ControlEvent::Ready {
+                pid: std::process::id(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+            });
+        }
+        Some(rx)
+    } else {
+        None
+    };
+
+    let mut next_tick = Instant::now();
+
+    while !stop_requested.load(Ordering::Acquire) {
+        if let Some(ref rx) = control_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(ControlChannelMsg::Command(cmd)) => match cmd {
+                        ControlCommand::Pause => engine.pause(),
+                        ControlCommand::Resume => engine.resume(),
+                        ControlCommand::Reload => {
+                            engine.reload_config();
+                            config_watcher.refresh_baseline();
+                            if let Some(ref host) = radial_host_ndjson {
+                                host.set_items(
+                                    engine
+                                        .current_config()
+                                        .right_trigger_hold
+                                        .radial_menu
+                                        .items
+                                        .clone(),
+                                );
+                            }
+                        }
+                        ControlCommand::Yield { active } => engine.set_manual_yield(active),
+                        ControlCommand::Shutdown => {
+                            stop_requested.store(true, Ordering::Release);
+                            break;
+                        }
+                    },
+                    Ok(ControlChannelMsg::InvalidLine(err)) => {
+                        if let Some(ref s) = sink {
+                            s.log(LogLevel::Warn, err);
+                        }
+                    }
+                    Ok(ControlChannelMsg::Eof) | Err(TryRecvError::Disconnected) => {
+                        stop_requested.store(true, Ordering::Release);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+        }
+
+        if stop_requested.load(Ordering::Acquire) {
+            break;
+        }
+
+        let now = Instant::now();
+        let mut reload_triggered = false;
+        if config_watcher.poll_should_reload(now) {
+            engine.reload_config();
+            reload_triggered = true;
+            if let Some(ref s) = sink {
+                s.log(LogLevel::Info, "检测到 config.json 变更，已触发防抖热重载。");
+            }
+        }
+
+        engine.tick();
+        if reload_triggered {
+            if let Some(ref host) = radial_host_ndjson {
+                host.set_items(engine.current_config().right_trigger_hold.radial_menu.items.clone());
+            }
+        }
+
+        // 确保至少每 500ms 原子写一次 runtime-status.json
+        let heartbeat_due = last_status_write_at
+            .lock()
+            .map(|t| t.elapsed() >= STATUS_HEARTBEAT_INTERVAL)
+            .unwrap_or(false);
+        if heartbeat_due {
+            let mut snapshot = engine.snapshot().clone();
+            snapshot.updated_at_utc = format_utc_iso8601(clock.utc_now_ms());
+            let _ = status_store_heartbeat.write(&snapshot);
+            if let Ok(mut guard) = last_status_write_at.lock() {
+                *guard = Instant::now();
+            }
+        }
+
+        next_tick += POLL_INTERVAL;
+        let after_tick = Instant::now();
+        if next_tick <= after_tick {
+            next_tick = after_tick;
+            continue;
+        }
+
+        while !stop_requested.load(Ordering::Acquire) {
+            let now_wait = Instant::now();
+            if now_wait >= next_tick {
+                break;
+            }
+            let remaining = next_tick - now_wait;
+            if remaining > Duration::from_millis(2) {
+                std::thread::sleep(remaining - Duration::from_millis(1));
+            } else {
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    if let Some(ref s) = sink {
+        s.log(LogLevel::Info, "守护进程收到退出信号，正在释放按键与手柄…");
+    }
+
+    engine.stop();
+    cleanup_done.store(true, Ordering::Release);
+    Ok(())
+}

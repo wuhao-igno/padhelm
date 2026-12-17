@@ -7,6 +7,7 @@ authors.workspace = true
 
 [dependencies]
 desk-core = { path = "../desk-core" }
+desk-steamsync = { path = "../desk-steamsync" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

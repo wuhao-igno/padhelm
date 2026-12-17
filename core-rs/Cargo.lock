@@ -27,6 +27,7 @@ name = "desk-platform-win"
 version = "2.0.0"
 dependencies = [
  "desk-core",
+ "desk-steamsync",
  "serde",
  "serde_json",
  "thiserror",
