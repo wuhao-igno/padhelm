@@ -1,0 +1,1009 @@
+//! `desk-core::input` 全量行为与历史 Bug 回归测试（不含 VHF）。
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use desk_core::clock::ManualClock;
+use desk_core::coexistence::SteamState;
+use desk_core::config::{
+    ActionBinding, DefaultConfig, RadialMenuOptions, SystemActionType, TrackpadHapticStrength,
+};
+use desk_core::input::haptics::{
+    build_radial_selection_report, build_raw_command_report, build_trackpad_click_report,
+    build_trackpad_command_report, build_trackpad_pulse_report, get_command_side, get_gain_db,
+    HapticPendingSlots, TrackpadHapticPulse, TrackpadHapticPulseKind, COMMAND_CLICK,
+    COMMAND_CLICK_STRONG, COMMAND_SIDE_BOTH_TRACKPADS, COMMAND_SIDE_LEFT_TRACKPAD,
+    COMMAND_SIDE_RIGHT_TRACKPAD, HAPTIC_COMMAND_REPORT_ID, HAPTIC_PULSE_REPORT_ID,
+    PULSE_SIDE_LEFT_TRACKPAD, PULSE_SIDE_RIGHT_TRACKPAD,
+};
+use desk_core::input::lizard::{
+    create_frames, should_request_restore, should_restore, LOAD_DEFAULT_SETTINGS_COMMAND,
+    SET_DEFAULT_DIGITAL_MAPPINGS_COMMAND,
+};
+use desk_core::input::radial::{IRadialMenuHost, NullRadialMenuHost, RadialMenuStateMachine};
+use desk_core::input::sdl_whitelist::{
+    is_physical_steam_controller, normalize_stick, normalize_trigger,
+    STEAM_VIRTUAL_GAMEPAD_PRODUCT_ID, VALVE_VENDOR_ID,
+};
+use desk_core::input::{
+    ControllerButton, ControllerButtonCatalog, ControllerReleaseReason, ControllerState,
+    IHapticFeedback, IInputInjector, InputMapper, LeftPadClickGate, MouseButtonKind,
+    TouchpadState, TrackpadSide, VirtualKeyCode,
+};
+
+#[derive(Default)]
+struct RecordingInjector {
+    moves: Vec<(i32, i32)>,
+    wheels: Vec<(i32, i32)>,
+    mouse_events: Vec<(MouseButtonKind, bool)>,
+    key_events: Vec<(VirtualKeyCode, bool)>,
+    system_actions: Vec<SystemActionType>,
+    pressed_mouse_buttons: BTreeSet<MouseButtonKind>,
+    pressed_keys: BTreeSet<VirtualKeyCode>,
+    release_all_count: usize,
+}
+
+impl RecordingInjector {
+    fn clear_log(&mut self) {
+        self.moves.clear();
+        self.wheels.clear();
+        self.mouse_events.clear();
+        self.key_events.clear();
+        self.system_actions.clear();
+        self.release_all_count = 0;
+    }
+}
+
+impl IInputInjector for RecordingInjector {
+    fn move_mouse(&mut self, dx: i32, dy: i32) {
+        self.moves.push((dx, dy));
+    }
+
+    fn mouse_button(&mut self, btn: MouseButtonKind, down: bool) {
+        self.mouse_events.push((btn, down));
+        if down {
+            self.pressed_mouse_buttons.insert(btn);
+        } else {
+            self.pressed_mouse_buttons.remove(&btn);
+        }
+    }
+
+    fn mouse_wheel(&mut self, vertical_delta: i32, horizontal_delta: i32) {
+        self.wheels.push((vertical_delta, horizontal_delta));
+    }
+
+    fn key(&mut self, key: VirtualKeyCode, down: bool) {
+        self.key_events.push((key, down));
+        if down {
+            self.pressed_keys.insert(key);
+        } else {
+            self.pressed_keys.remove(&key);
+        }
+    }
+
+    fn system_action(&mut self, action: SystemActionType) {
+        self.system_actions.push(action);
+    }
+
+    fn release_all(&mut self) {
+        self.release_all_count += 1;
+        self.pressed_keys.clear();
+        self.pressed_mouse_buttons.clear();
+    }
+
+    fn is_foreground_elevated(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Default)]
+struct RecordingHaptic {
+    pulses: Mutex<Vec<(TrackpadSide, TrackpadHapticStrength)>>,
+    clicks: Mutex<Vec<(TrackpadSide, TrackpadHapticStrength)>>,
+    radial: Mutex<Vec<TrackpadHapticStrength>>,
+}
+
+impl RecordingHaptic {
+    fn pulse_count(&self) -> usize {
+        self.pulses.lock().unwrap().len()
+    }
+    fn click_count(&self) -> usize {
+        self.clicks.lock().unwrap().len()
+    }
+    fn radial_count(&self) -> usize {
+        self.radial.lock().unwrap().len()
+    }
+}
+
+impl IHapticFeedback for RecordingHaptic {
+    fn pulse_trackpad_tick(&self, side: TrackpadSide, strength: TrackpadHapticStrength) {
+        self.pulses.lock().unwrap().push((side, strength));
+    }
+
+    fn pulse_trackpad_click(&self, side: TrackpadSide, strength: TrackpadHapticStrength) {
+        self.clicks.lock().unwrap().push((side, strength));
+    }
+
+    fn pulse_radial_selection_changed(&self, strength: TrackpadHapticStrength) {
+        self.radial.lock().unwrap().push(strength);
+    }
+}
+
+#[derive(Default)]
+struct RecordingRadialHost {
+    opened: Mutex<Vec<(i32, usize)>>,
+    selections: Mutex<Vec<(i32, Option<usize>)>>,
+    closes: Mutex<Vec<(i32, Option<usize>)>>,
+}
+
+impl IRadialMenuHost for RecordingRadialHost {
+    fn open(&self, session_id: i32, item_count: usize) {
+        self.opened.lock().unwrap().push((session_id, item_count));
+    }
+
+    fn update_selection(&self, session_id: i32, selected_index: Option<usize>) {
+        self.selections
+            .lock()
+            .unwrap()
+            .push((session_id, selected_index));
+    }
+
+    fn close(&self, session_id: i32, selected_index: Option<usize>) {
+        self.closes.lock().unwrap().push((session_id, selected_index));
+    }
+}
+
+fn pad(x: f64, y: f64) -> TouchpadState {
+    TouchpadState::new(true, x, y, 1.0)
+}
+
+fn pad_up(x: f64, y: f64) -> TouchpadState {
+    TouchpadState::new(false, x, y, 0.0)
+}
+
+fn connected(
+    buttons: ControllerButton,
+    left: TouchpadState,
+    right: TouchpadState,
+) -> ControllerState {
+    ControllerState::connected("Steam Controller", buttons, left, right)
+}
+
+fn analog(
+    lt: f64,
+    rt: f64,
+    rx: f64,
+    ry: f64,
+    buttons: ControllerButton,
+) -> ControllerState {
+    ControllerState {
+        connected: true,
+        device_name: "Steam Controller".to_string(),
+        buttons,
+        left_trigger: lt,
+        right_trigger: rt,
+        right_stick_x: rx,
+        right_stick_y: ry,
+        ..Default::default()
+    }
+}
+
+fn stick_at(angle_deg: f64, mag: f64) -> (f64, f64) {
+    let rad = angle_deg.to_radians();
+    (rad.sin() * mag, -rad.cos() * mag)
+}
+
+// ------------------------------------------------------------------
+// 2. 右触摸板鼠标与点击防误拖
+// ------------------------------------------------------------------
+
+#[test]
+fn right_touchpad_first_down_records_baseline_without_jump() {
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 100.0;
+    cfg.mouse_deadzone = 0.0;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    assert!(inj.moves.is_empty());
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    assert!(inj.moves.is_empty());
+}
+
+#[test]
+fn right_touchpad_subpixel_remainder_accumulates_and_resets_on_lift() {
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 100.0;
+    cfg.mouse_deadzone = 0.0;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5625, 0.5)), &mut inj);
+    assert_eq!(inj.moves, vec![(6, 0)]);
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.578125, 0.5)), &mut inj);
+    assert_eq!(inj.moves.last(), Some(&(1, 0)));
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.59375, 0.5)), &mut inj);
+    assert_eq!(inj.moves.last(), Some(&(2, 0)));
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.609375, 0.5)), &mut inj);
+    assert_eq!(inj.moves.last(), Some(&(1, 0)));
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad_up(0.609375, 0.5)), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.1, 0.1)), &mut inj);
+    let before = inj.moves.len();
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.115625, 0.1)), &mut inj);
+    assert_eq!(inj.moves.len(), before + 1);
+    assert_eq!(inj.moves.last(), Some(&(1, 0)));
+}
+
+#[test]
+fn right_touchpad_deadzone_ignores_jitter_without_advancing_baseline() {
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 100.0;
+    cfg.mouse_deadzone = 0.01;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5078125, 0.5)), &mut inj);
+    assert!(inj.moves.is_empty());
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.515625, 0.5)), &mut inj);
+    assert_eq!(inj.moves, vec![(1, 0)]);
+}
+
+#[test]
+fn click_dampening_18px_locks_left_button_via_r1_and_right_pad_click() {
+    for btn in [ControllerButton::RIGHT_SHOULDER, ControllerButton::RIGHT_TRACKPAD_CLICK] {
+        let mut cfg = DefaultConfig::create();
+        cfg.mouse_sensitivity = 1000.0;
+        cfg.mouse_deadzone = 0.0;
+        let mut mapper = InputMapper::new(cfg);
+        let mut inj = RecordingInjector::default();
+
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+        mapper.process(&connected(btn, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+        mapper.process(&connected(btn, TouchpadState::UP, pad(0.51, 0.5)), &mut inj);
+        assert!(inj.moves.is_empty());
+        mapper.process(&connected(btn, TouchpadState::UP, pad(0.525, 0.5)), &mut inj);
+        assert_eq!(inj.moves, vec![(25, 0)]);
+    }
+}
+
+#[test]
+fn click_dampening_18px_locks_right_button_via_l1_and_left_pad_click() {
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 1000.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.bindings.insert(
+        "LeftTrackpadClick".to_string(),
+        ActionBinding::mouse(MouseButtonKind::Right),
+    );
+    for btn in [ControllerButton::LEFT_SHOULDER, ControllerButton::LEFT_TRACKPAD_CLICK] {
+        let mut mapper = InputMapper::new(cfg.clone());
+        let mut inj = RecordingInjector::default();
+
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+        mapper.process(&connected(btn, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+        assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Right));
+        mapper.process(&connected(btn, TouchpadState::UP, pad(0.515, 0.5)), &mut inj);
+        assert!(inj.moves.is_empty());
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.515, 0.5)), &mut inj);
+        assert!(inj.moves.is_empty());
+    }
+}
+
+#[test]
+fn click_dampening_18px_locks_middle_button_via_y_and_unlocks_drag() {
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 1000.0;
+    cfg.mouse_deadzone = 0.0;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    mapper.process(&connected(ControllerButton::NORTH, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Middle));
+    mapper.process(&connected(ControllerButton::NORTH, TouchpadState::UP, pad(0.512, 0.512)), &mut inj);
+    assert!(inj.moves.is_empty()); // sqrt(12^2 + 12^2) = 16.97 < 18
+    mapper.process(&connected(ControllerButton::NORTH, TouchpadState::UP, pad(0.514, 0.514)), &mut inj);
+    assert_eq!(inj.moves, vec![(14, 14)]);
+}
+
+#[test]
+fn right_touchpad_haptics_diagonal_euclidean_threshold_and_18ms_throttle() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 100.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.trackpad_haptics_strength = TrackpadHapticStrength::High;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 0);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.532, 0.532)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 1);
+    assert_eq!(haptic.pulses.lock().unwrap()[0], (TrackpadSide::Right, TrackpadHapticStrength::High));
+
+    clock.advance_ms(17);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.582, 0.532)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 1);
+
+    clock.advance_ms(1);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.592, 0.532)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 2);
+}
+
+#[test]
+fn right_touchpad_haptics_disabled_silences_pulses_without_blocking_moves() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 100.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.trackpad_haptics_enabled = false;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock,
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.65, 0.5)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 0);
+    assert!(!inj.moves.is_empty());
+}
+
+// ------------------------------------------------------------------
+// 3. 左触摸板 2D 滚轮与 LeftPadClickGate
+// ------------------------------------------------------------------
+
+#[test]
+fn left_touchpad_first_down_no_scroll_and_subpixel_remainder() {
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 10.0;
+    cfg.mouse_deadzone = 0.0;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    assert!(inj.wheels.is_empty());
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.55), TouchpadState::UP), &mut inj);
+    assert!(inj.wheels.is_empty()); // -0.5 格不足 1 格
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.61), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels, vec![(-1, 0)]);
+
+    // 抬手清余量
+    mapper.process(&connected(ControllerButton::NONE, pad_up(0.5, 0.61), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.2, 0.2), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.23125, 0.2), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.len(), 1);
+}
+
+#[test]
+fn left_touchpad_dominant_axis_1_5x_locks_vertical_and_horizontal() {
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 20.0;
+    cfg.mouse_deadzone = 0.0;
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.55, 0.65), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels, vec![(-3, 0)]);
+
+    mapper.process(&connected(ControllerButton::NONE, pad_up(0.55, 0.65), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.625, 0.525), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.last(), Some(&(0, 2)));
+}
+
+#[test]
+fn left_touchpad_independent_vertical_and_horizontal_invert() {
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 10.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.invert_vertical_scroll = true;
+    cfg.invert_horizontal_scroll = false;
+
+    let mut mapper = InputMapper::new(cfg.clone());
+    let mut inj = RecordingInjector::default();
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.625), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.last(), Some(&(1, 0)));
+    mapper.process(&connected(ControllerButton::NONE, pad(0.75, 0.625), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.last(), Some(&(0, 2)));
+
+    cfg.invert_vertical_scroll = false;
+    cfg.invert_horizontal_scroll = true;
+    mapper.apply_config(cfg, &mut inj);
+    inj.clear_log();
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.625), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.last(), Some(&(-1, 0)));
+    mapper.process(&connected(ControllerButton::NONE, pad(0.75, 0.625), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.last(), Some(&(0, -2)));
+}
+
+#[test]
+fn left_touchpad_haptics_only_on_wheel_ticks_with_25ms_throttle() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 10.0;
+    cfg.mouse_deadzone = 0.0;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.51), TouchpadState::UP), &mut inj);
+    assert_eq!(haptic.pulse_count(), 0);
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.625), TouchpadState::UP), &mut inj);
+    assert_eq!(haptic.pulse_count(), 1);
+    assert_eq!(haptic.pulses.lock().unwrap()[0].0, TrackpadSide::Left);
+
+    clock.advance_ms(24);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.75), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.len(), 2);
+    assert_eq!(haptic.pulse_count(), 1);
+
+    clock.advance_ms(1);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.875), TouchpadState::UP), &mut inj);
+    assert_eq!(haptic.pulse_count(), 2);
+}
+
+#[test]
+fn left_pad_click_gate_accepts_idle_press_and_pauses_scroll() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut gate = LeftPadClickGate::new(clock);
+    assert!(gate.on_press_down());
+    assert!(gate.is_accepted_press_held() && gate.is_scroll_paused());
+    assert!(!gate.on_press_down());
+    assert!(gate.on_press_up());
+    assert!(!gate.is_scroll_paused() && !gate.is_accepted_press_held());
+    assert!(!gate.on_press_up());
+}
+
+#[test]
+fn left_pad_click_gate_120ms_guard_suppresses_until_release() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut gate = LeftPadClickGate::new(clock.clone());
+    gate.register_scroll_activity();
+    clock.advance_ms(119);
+    assert!(!gate.on_press_down());
+    assert!(gate.is_suppressed_until_release());
+    assert!(!gate.on_press_up());
+    clock.advance_ms(1);
+    assert!(gate.on_press_down());
+    assert!(gate.on_press_up());
+}
+
+#[test]
+fn left_pad_click_gate_75ms_debounce_suppresses_bounce() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut gate = LeftPadClickGate::new(clock.clone());
+    assert!(gate.on_press_down());
+    assert!(gate.on_press_up());
+    clock.advance_ms(74);
+    assert!(!gate.on_press_down());
+    assert!(!gate.on_press_up());
+    clock.advance_ms(1);
+    assert!(gate.on_press_down());
+    assert!(gate.on_press_up());
+}
+
+#[test]
+fn left_pad_click_gate_reset_clears_guard_and_bounce() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut gate = LeftPadClickGate::new(clock);
+    gate.register_scroll_activity();
+    assert!(!gate.on_press_down());
+    gate.reset();
+    assert!(!gate.is_suppressed_until_release() && !gate.is_scroll_paused());
+    assert!(gate.on_press_down());
+}
+
+#[test]
+fn left_pad_micro_jitter_0_01_to_0_03_never_blocks_click() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut cfg = DefaultConfig::create();
+    cfg.bindings.insert(
+        "LeftTrackpadClick".to_string(),
+        ActionBinding::mouse(MouseButtonKind::Right),
+    );
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.500, 0.500), TouchpadState::UP), &mut inj);
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.506, 0.515), TouchpadState::UP), &mut inj);
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.510, 0.525), TouchpadState::UP), &mut inj);
+    assert!(inj.wheels.is_empty());
+
+    clock.advance_ms(10);
+    mapper.process(
+        &connected(ControllerButton::LEFT_TRACKPAD_CLICK, pad(0.510, 0.525), TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Right));
+    assert_eq!(haptic.click_count(), 1);
+}
+
+#[test]
+fn left_pad_displacement_0_06_activates_120ms_guard_even_without_tick() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 10.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.bindings.insert(
+        "LeftTrackpadClick".to_string(),
+        ActionBinding::mouse(MouseButtonKind::Right),
+    );
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        Arc::new(RecordingHaptic::default()),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5625), TouchpadState::UP), &mut inj);
+    assert!(inj.wheels.is_empty());
+
+    mapper.process(
+        &connected(ControllerButton::LEFT_TRACKPAD_CLICK, pad(0.5, 0.5625), TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(!inj.pressed_mouse_buttons.contains(&MouseButtonKind::Right));
+}
+
+#[test]
+fn left_pad_accepted_hold_pauses_scroll_and_clears_remainder_on_up() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let mut cfg = DefaultConfig::create();
+    cfg.scroll_sensitivity = 10.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.bindings.insert(
+        "LeftTrackpadClick".to_string(),
+        ActionBinding::mouse(MouseButtonKind::Right),
+    );
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        Arc::new(RecordingHaptic::default()),
+        clock,
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.5), TouchpadState::UP), &mut inj);
+    mapper.process(
+        &connected(ControllerButton::LEFT_TRACKPAD_CLICK, pad(0.5, 0.5), TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Right));
+
+    mapper.process(
+        &connected(ControllerButton::LEFT_TRACKPAD_CLICK, pad(0.5, 0.7), TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(inj.wheels.is_empty());
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.7), TouchpadState::UP), &mut inj);
+    assert!(inj.wheels.is_empty());
+    assert!(!inj.pressed_mouse_buttons.contains(&MouseButtonKind::Right));
+
+    mapper.process(&connected(ControllerButton::NONE, pad(0.5, 0.85), TouchpadState::UP), &mut inj);
+    assert_eq!(inj.wheels.len(), 1);
+}
+
+// ------------------------------------------------------------------
+// 4. 按键映射、引用计数、系统动作与状态释放
+// ------------------------------------------------------------------
+
+#[test]
+fn button_edges_no_repeat_on_hold_and_ref_count_shared_action() {
+    let mut cfg = DefaultConfig::create();
+    cfg.bindings.insert("East".to_string(), ActionBinding::key(VirtualKeyCode::Return));
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::SOUTH, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::SOUTH, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    assert_eq!(inj.key_events.len(), 1);
+
+    mapper.process(
+        &connected(ControllerButton::SOUTH | ControllerButton::EAST, TouchpadState::UP, TouchpadState::UP),
+        &mut inj,
+    );
+    assert_eq!(inj.key_events.len(), 1);
+
+    mapper.process(&connected(ControllerButton::EAST, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::Return));
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+    assert_eq!(inj.key_events.len(), 2);
+}
+
+#[test]
+fn default_all_12_bindings_map_end_to_end() {
+    let cfg = DefaultConfig::create();
+    for (name, binding) in &cfg.bindings {
+        let btn = ControllerButtonCatalog::try_parse_name(name).unwrap();
+        let mut mapper = InputMapper::new(cfg.clone());
+        let mut inj = RecordingInjector::default();
+        mapper.process(&connected(btn, TouchpadState::UP, TouchpadState::UP), &mut inj);
+        if let Some(k) = binding.as_key() {
+            assert!(inj.pressed_keys.contains(&k));
+        } else if let Some(m) = binding.as_mouse_button() {
+            assert!(inj.pressed_mouse_buttons.contains(&m));
+        } else if let Some(s) = binding.as_system_action() {
+            assert_eq!(inj.system_actions, vec![s]);
+        }
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, TouchpadState::UP), &mut inj);
+        assert!(inj.pressed_keys.is_empty() && inj.pressed_mouse_buttons.is_empty());
+    }
+}
+
+#[test]
+fn system_action_fires_once_on_down_and_never_emits_up() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&connected(ControllerButton::VIEW, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::VIEW, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    assert_eq!(inj.system_actions, vec![SystemActionType::ToggleTouchKeyboard]);
+    assert!(inj.key_events.is_empty());
+}
+
+#[test]
+fn reset_and_release_and_apply_config_release_all_held_actions() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(
+        &connected(ControllerButton::RIGHT_SHOULDER | ControllerButton::WEST, TouchpadState::UP, TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Left));
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::RightControl));
+
+    let mut next = DefaultConfig::create();
+    next.bindings.insert("RightShoulder".to_string(), ActionBinding::key(VirtualKeyCode::F13));
+    mapper.apply_config(next, &mut inj);
+    assert!(inj.pressed_keys.is_empty() && inj.pressed_mouse_buttons.is_empty());
+    assert!(inj.release_all_count >= 1);
+
+    mapper.process(&connected(ControllerButton::RIGHT_SHOULDER, TouchpadState::UP, TouchpadState::UP), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::F13));
+}
+
+#[test]
+fn disconnect_releases_held_inputs_once_and_resets_touchpads() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(
+        &connected(ControllerButton::WEST, TouchpadState::UP, pad(0.5, 0.5)),
+        &mut inj,
+    );
+    mapper.process(&ControllerState::disconnected(), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+    assert_eq!(inj.release_all_count, 1);
+
+    inj.clear_log();
+    mapper.process(&ControllerState::disconnected(), &mut inj);
+    assert_eq!(inj.release_all_count, 0);
+
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.9, 0.9)), &mut inj);
+    assert!(inj.moves.is_empty());
+}
+
+// ------------------------------------------------------------------
+// 5. LT 修饰层与 R2 8 扇区轮盘
+// ------------------------------------------------------------------
+
+#[test]
+fn lt_layer_hysteresis_enter_0_65_and_exit_0_45_stability() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&analog(0.649, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(!mapper.is_left_trigger_layer_active());
+    mapper.process(&analog(0.65, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(mapper.is_left_trigger_layer_active());
+
+    for lt in [0.55, 0.45, 0.60, 0.45] {
+        mapper.process(&analog(lt, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+        assert!(mapper.is_left_trigger_layer_active());
+    }
+
+    mapper.process(&analog(0.449, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(!mapper.is_left_trigger_layer_active());
+}
+
+#[test]
+fn lt_layer_default_east_backspace_and_south_space() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::EAST), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::Backspace));
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::SOUTH), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::Space));
+    assert!(!inj.pressed_keys.contains(&VirtualKeyCode::Backspace));
+}
+
+#[test]
+fn lt_layer_switch_reseeds_held_buttons_in_both_directions() {
+    let mut cfg = DefaultConfig::create();
+    cfg.left_trigger_hold.bindings.insert(
+        "RightShoulder".to_string(),
+        ActionBinding::key(VirtualKeyCode::F13),
+    );
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    // 基础层按住 R1(Left) -> 进入 LT 层：立即抬起 Left，不触发 F13
+    mapper.process(&analog(0.0, 0.0, 0.0, 0.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Left));
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(inj.pressed_mouse_buttons.is_empty());
+    assert!(!inj.pressed_keys.contains(&VirtualKeyCode::F13));
+
+    // 松开再按 R1 -> 触发 F13；然后保持按住 F13 时松开 LT -> 立即抬起 F13，不触发 Left
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::F13));
+    mapper.process(&analog(0.3, 0.0, 0.0, 0.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+    assert!(inj.pressed_mouse_buttons.is_empty());
+}
+
+#[test]
+fn lt_layer_fallthrough_vs_explicit_none_vs_strict() {
+    let mut cfg = DefaultConfig::create();
+    cfg.left_trigger_hold
+        .bindings
+        .insert("DPadDown".to_string(), ActionBinding::None);
+    let mut mapper = InputMapper::new(cfg.clone());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::DPAD_UP), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::Up));
+
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::DPAD_DOWN), &mut inj);
+    assert!(inj.pressed_keys.is_empty(), "显式 None 必须吞掉基础绑定");
+
+    cfg.left_trigger_hold.fallthrough_to_base = false;
+    mapper.apply_config(cfg, &mut inj);
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::DPAD_UP), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+}
+
+#[test]
+fn radial_menu_geometry_wrap_sector_index_and_rotation_offset() {
+    assert_eq!(RadialMenuStateMachine::wrap_degrees(0.0), 0.0);
+    assert_eq!(RadialMenuStateMachine::wrap_degrees(180.0), -180.0);
+    assert_eq!(RadialMenuStateMachine::wrap_degrees(540.0), -180.0);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(0.0), 0);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(45.0), 1);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(90.0), 2);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(135.0), 3);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(180.0), 4);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(-135.0), 5);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(-90.0), 6);
+    assert_eq!(RadialMenuStateMachine::get_sector_index(-45.0), 7);
+
+    let opts = RadialMenuOptions {
+        rotation_offset_degrees: 45.0,
+        ..Default::default()
+    };
+    let mut rm = RadialMenuStateMachine::new(opts, Arc::new(RecordingHaptic::default()), 0.65, 0.45);
+    let u = rm.update(0.7, 0.0, -1.0, TrackpadHapticStrength::Medium);
+    assert_eq!(u.selected_index, Some(7));
+}
+
+#[test]
+fn radial_menu_angular_hysteresis_6_deg_normal_and_7_to_0_boundary() {
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut rm = RadialMenuStateMachine::new(RadialMenuOptions::default(), haptic.clone(), 0.65, 0.45);
+
+    rm.update(0.7, 0.0, -1.0, TrackpadHapticStrength::Medium);
+    assert_eq!(rm.selected_index(), Some(0));
+
+    // 7 ↔ 0 边界 (-22.5°) ±6° 迟滞
+    let (x1, y1) = stick_at(-28.4, 1.0);
+    assert_eq!(rm.update(0.7, x1, y1, TrackpadHapticStrength::Medium).selected_index, Some(0));
+    let (x2, y2) = stick_at(-28.6, 1.0);
+    assert_eq!(rm.update(0.7, x2, y2, TrackpadHapticStrength::Medium).selected_index, Some(7));
+    let (x3, y3) = stick_at(-16.6, 1.0);
+    assert_eq!(rm.update(0.7, x3, y3, TrackpadHapticStrength::Medium).selected_index, Some(7));
+    let (x4, y4) = stick_at(-16.4, 1.0);
+    assert_eq!(rm.update(0.7, x4, y4, TrackpadHapticStrength::Medium).selected_index, Some(0));
+}
+
+#[test]
+fn radial_menu_deadzone_hysteresis_0_35_exit_0_30_and_session_id() {
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut rm = RadialMenuStateMachine::new(RadialMenuOptions::default(), haptic.clone(), 0.65, 0.45);
+
+    assert!(!rm.update(0.64, 0.0, -1.0, TrackpadHapticStrength::Medium).session_opened);
+    let open1 = rm.update(0.65, 0.0, -1.0, TrackpadHapticStrength::High);
+    assert!(open1.session_opened && rm.session_id() == 1);
+    assert_eq!(haptic.radial_count(), 1);
+
+    assert_eq!(rm.update(0.7, 0.0, -0.30, TrackpadHapticStrength::Medium).selected_index, Some(0));
+    assert_eq!(rm.update(0.7, 0.0, -0.299, TrackpadHapticStrength::Medium).selected_index, None);
+    assert_eq!(rm.update(0.7, 0.0, -0.349, TrackpadHapticStrength::Medium).selected_index, None);
+    assert_eq!(rm.update(0.7, 0.0, -0.35, TrackpadHapticStrength::Medium).selected_index, Some(0));
+
+    assert!(rm.update(0.449, 0.0, -1.0, TrackpadHapticStrength::Medium).session_closed);
+    assert!(rm.update(0.7, 0.0, -1.0, TrackpadHapticStrength::Medium).session_opened);
+    assert_eq!(rm.session_id(), 2);
+}
+
+#[test]
+fn radial_menu_overrides_lt_and_notifies_host_and_cancel_on_reset() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let host = Arc::new(RecordingRadialHost::default());
+
+    let mut cfg = DefaultConfig::create();
+    cfg.right_trigger_hold.enabled = true;
+    cfg.left_trigger_hold.enabled = true;
+    cfg.left_trigger_hold
+        .bindings
+        .insert("RightShoulder".to_string(), ActionBinding::key(VirtualKeyCode::F13));
+
+    let mut mapper = InputMapper::with_dependencies(cfg, haptic, clock, host.clone());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&analog(0.8, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.8, 0.0, 0.0, 0.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::F13));
+
+    mapper.process(&analog(0.8, 0.7, 0.0, -1.0, ControllerButton::RIGHT_SHOULDER), &mut inj);
+    assert!(mapper.radial_menu().is_open());
+    assert!(!mapper.is_left_trigger_layer_active());
+    assert!(inj.pressed_keys.is_empty());
+    assert_eq!(*host.opened.lock().unwrap(), vec![(1, 0)]);
+
+    mapper.reset_and_release(&mut inj);
+    assert!(!mapper.radial_menu().is_open());
+    assert_eq!(*host.closes.lock().unwrap(), vec![(1, None)]);
+}
+
+// ------------------------------------------------------------------
+// 6. Triton 触觉、HapticPendingSlots、Lizard Mode 与 SDL 白名单
+// ------------------------------------------------------------------
+
+#[test]
+fn triton_haptics_0x82_and_0x81_frames_and_gain_db() {
+    assert_eq!(HAPTIC_COMMAND_REPORT_ID, 0x82);
+    assert_eq!(HAPTIC_PULSE_REPORT_ID, 0x81);
+    assert_eq!(COMMAND_SIDE_LEFT_TRACKPAD, 0x00);
+    assert_eq!(COMMAND_SIDE_RIGHT_TRACKPAD, 0x01);
+    assert_eq!(COMMAND_SIDE_BOTH_TRACKPADS, 0x02);
+    assert_eq!(PULSE_SIDE_RIGHT_TRACKPAD, 0x00);
+    assert_eq!(PULSE_SIDE_LEFT_TRACKPAD, 0x01);
+    assert_eq!(COMMAND_CLICK, 0x01);
+    assert_eq!(COMMAND_CLICK_STRONG, 0x02);
+    assert_eq!(get_gain_db(TrackpadHapticStrength::Low), -6);
+    assert_eq!(get_gain_db(TrackpadHapticStrength::Medium), -3);
+    assert_eq!(get_gain_db(TrackpadHapticStrength::High), 0);
+    assert_eq!(get_command_side(TrackpadSide::Left), 0);
+    assert_eq!(get_command_side(TrackpadSide::Right), 1);
+
+    assert_eq!(
+        build_trackpad_command_report(TrackpadSide::Right, TrackpadHapticStrength::Medium),
+        [0x82, 0x01, 0x01, 0xFD]
+    );
+    assert_eq!(
+        build_trackpad_click_report(TrackpadSide::Left, TrackpadHapticStrength::High),
+        [0x82, 0x00, 0x02, 0x00]
+    );
+    assert_eq!(
+        build_radial_selection_report(TrackpadHapticStrength::Low),
+        [0x82, 0x02, 0x01, 0xFA]
+    );
+    assert_eq!(build_raw_command_report(0x02, 0x02, -3), [0x82, 0x02, 0x02, 0xFD]);
+    assert_eq!(
+        build_trackpad_pulse_report(PULSE_SIDE_LEFT_TRACKPAD, 0x1234, 0xABCD, 0x0102),
+        [0x81, 0x01, 0x34, 0x12, 0xCD, 0xAB, 0x02, 0x01]
+    );
+}
+
+#[test]
+fn haptic_pending_slots_click_strong_never_overwritten_by_tick() {
+    let mut slots = HapticPendingSlots::new();
+    slots.enqueue(TrackpadHapticPulse::tick(TrackpadSide::Right, TrackpadHapticStrength::Medium));
+    slots.enqueue(TrackpadHapticPulse::click_strong(TrackpadSide::Left, TrackpadHapticStrength::High));
+    slots.enqueue(TrackpadHapticPulse::radial_selection(TrackpadHapticStrength::Medium));
+    slots.enqueue(TrackpadHapticPulse::tick(TrackpadSide::Right, TrackpadHapticStrength::Low));
+
+    assert_eq!(slots.count(), 3);
+    assert_eq!(slots.try_dequeue().unwrap().kind, TrackpadHapticPulseKind::ClickStrong);
+    assert_eq!(slots.try_dequeue().unwrap().kind, TrackpadHapticPulseKind::RadialSelection);
+    let last = slots.try_dequeue().unwrap();
+    assert_eq!(last.kind, TrackpadHapticPulseKind::Tick);
+    assert_eq!(last.strength, TrackpadHapticStrength::Low);
+    assert!(slots.try_dequeue().is_none());
+}
+
+#[test]
+fn lizard_mode_frames_and_yield_to_steam_never_restores() {
+    let frames = create_frames();
+    assert_eq!(frames[0][0], 0x01);
+    assert_eq!(frames[0][1], SET_DEFAULT_DIGITAL_MAPPINGS_COMMAND);
+    assert!(frames[0][2..].iter().all(|&b| b == 0));
+    assert_eq!(frames[1][0], 0x01);
+    assert_eq!(frames[1][1], LOAD_DEFAULT_SETTINGS_COMMAND);
+    assert!(frames[1][2..].iter().all(|&b| b == 0));
+
+    assert!(should_restore(ControllerReleaseReason::PauseOrSuspend, true));
+    assert!(should_restore(ControllerReleaseReason::ProcessExit, true));
+    assert!(!should_restore(ControllerReleaseReason::YieldToSteam, true));
+    assert!(!should_restore(ControllerReleaseReason::DisconnectOrError, true));
+
+    assert!(should_request_restore(ControllerReleaseReason::PauseOrSuspend, SteamState::NoSteam));
+    assert!(should_request_restore(ControllerReleaseReason::ProcessExit, SteamState::NoSteam));
+    assert!(!should_request_restore(ControllerReleaseReason::PauseOrSuspend, SteamState::SteamIdle));
+    assert!(!should_request_restore(ControllerReleaseReason::ProcessExit, SteamState::InGame));
+    assert!(!should_request_restore(ControllerReleaseReason::YieldToSteam, SteamState::NoSteam));
+    assert!(!should_request_restore(ControllerReleaseReason::YieldToSteam, SteamState::InGame));
+}
+
+#[test]
+fn sdl_physical_controller_whitelist_excludes_0x11ff_and_virtual_gamepad() {
+    for pid in [0x1102u16, 0x1142, 0x1302, 0x1303, 0x1304, 0x1305] {
+        assert!(is_physical_steam_controller(VALVE_VENDOR_ID, pid, Some("Steam Controller")));
+    }
+
+    assert!(!is_physical_steam_controller(
+        VALVE_VENDOR_ID,
+        STEAM_VIRTUAL_GAMEPAD_PRODUCT_ID,
+        Some("Steam Controller")
+    ));
+    assert!(!is_physical_steam_controller(
+        VALVE_VENDOR_ID,
+        0x1304,
+        Some("Steam Virtual Gamepad")
+    ));
+    assert!(!is_physical_steam_controller(0x045E, 0x1304, Some("Xbox")));
+    assert_eq!(normalize_trigger(0), 0.0);
+    assert_eq!(normalize_trigger(i16::MAX), 1.0);
+    assert_eq!(normalize_stick(i16::MIN), -1.0);
+}
