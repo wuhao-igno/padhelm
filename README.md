@@ -1,0 +1,581 @@
+# Steam Controller 桌面鼠
+
+面向 2026 款 Steam Controller（Steam 内部控制器类型 `controller_triton`）的 Windows 桌面输入工具：
+不启动 Steam 时由 SDL3 直接读取手柄并映射为鼠标、键盘与语音唤醒键；启动 Steam 时自动礼让，
+并提供「Steam Controller 桌面鼠标」桌面布局模板的同步能力。
+
+程序由两部分组成：
+
+- **DeskMouse.exe**：WinUI 3 高权限托盘应用 + 映射引擎；
+- **DeskMouse.Cli.exe**：中权限 Agent 命令行伴随工具，负责配置、状态、Steam 模板同步、计划任务与手柄探测。
+
+> 当前版本 **v1.4.0**（产物 `SteamControllerDesk-1.4.0.msi`）。在 v1.3.2 基础上：
+> ① **正式启用 LT 组合键层（`LeftTriggerHold`）与 Schema v3 无损迁移**：默认开启 `leftTriggerHold`（进入阈值 `0.65`、退出阈值 `0.45`、未绑定自动回落基础层），预设刚需快捷键 **`LT + B = Backspace`（删除）** 与 **`LT + A = Space`（空格）**；读取 `v1`（按 `V1ToV2 → V2ToV3` 链式迁移）或 `v2` 配置时无损保留所有现有参数与基础绑定，并在 `LeftTriggerHold` 为空占位时自动补齐并启用默认 LT 组合键（已自定义过的绝不覆盖）；
+> ② **WinUI 3 主界面新增「LT 组合键（按住左扳机）」可视化编辑卡片**：支持总开关 ToggleSwitch、8 个常用组合槽位（`LT+A/B/X/Y` 与 `LT+十字键四向`）实时修改与立即原子保存、「恢复默认 LT 组合键（LT+B=删除、LT+A=空格）」按钮，并与外部热重载双向同步；
+> ③ **CLI 层绑定与开关支持**：新增 `DeskMouse.Cli.exe config set leftTriggerHold.enabled true|false` 与 `DeskMouse.Cli.exe config bind <Button> <Action> [--layer base|leftTrigger]`（`leftTrigger` 层设为 `None` 时移除条目回落基础层），`schema --json` 升至 `1.4.0`。
+> 相对 v1.3.1：
+> ① 新增**音频转震动驱动联动**（`AudioHapticsConfig` + `AudioHapticsManager`）：支持 WinUI 主界面卡片（运行状态 / `GetOpenFileNameW` 浏览 / 保存路径 / 一键启停 / 同目录 `USBPcapSetup-*.exe` 温和提示）、托盘右键菜单一键勾选开关，以及 CLI `audio-haptics status|start|stop` 与 `config set audioHaptics.*`；启动时默认注入 `SC_LIZARD_RESCUE=0` 并防双开，关闭时优先 `CloseMainWindow()` 等 1500ms 再兜底强杀进程树；
+> ② 默认配置优化：**左触摸板专注纯净 2D 滚轮**，不再默认绑定 `LeftTrackpadClick -> MouseButton: Right`（共 12 条默认键位；仍支持手动绑定与 `LeftPadClickGate` 防误触保护）；
+> ③ `DeskMouse.SteamSync` 补齐按控制器序列号生效的桌面布局检测：同步识别 `configset_<serial>.vdf` 的 `413080` 条目，对应 `413080\<serial>.vdf` 存在时纳入优先有效布局，缺失时明确警告 Steam 会回退到内置 `steamdesktop.vdf` 造成冲突。
+> 相对 v1.3.0：
+> ① 修复左触控板 `LeftPadClickGate` 误吞正常轻按：仅在真正输出滚轮刻度或相对防误触原点位移 `>= 0.06` 时才激活 120ms 保护窗，手指落板按压的 1%~3%（`0.01~0.03`）微抖不再激活滚轮保护；
+> ② 默认键位新增 `View → SystemAction: ToggleTouchKeyboard`（双框视图键一键唤起/收起 Win11 系统触摸键盘）；
+> ③ `DeskMouse.Cli.exe probe` 补充输出原始 `SDL_GamepadButton` 编号（0..25）及左右触控板最大 `pressure`。
+> 相对 v1.2.0：
+> ① 自研 `native/DeskMouse.VhfHid/`（UMDF 2.x + 收件箱 `Vhf.sys`，无 `.sys` 内核文件，无需 `TESTSIGNING`），暴露复合双 TLC 虚拟 HID 设备（Boot 兼容键盘 + 相对鼠标 + 2D 滚轮），`LLKHF_INJECTED == 0` 绕过豆包输入法过滤并穿透 UAC 安全桌面；
+> ② 严格 SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)` 仅限 SYSTEM/管理员打开，且在 `EvtFileCleanup` / `EvtFileClose` / `EvtDeviceD0Exit` 内置防粘键看门狗；
+> ③ `CompositeInputInjector` 优先使用 `VhfHidClient`；未安装驱动或故障时**仅在零按键/鼠键按住时**无缝降级到 `Win32InputInjector`（并支持空闲热恢复），`ToggleTouchKeyboard` 始终走 `Win32InputInjector`；
+> ④ 新增独立驱动运维与探针工具 `DeskMouse.VhfSetup.exe`（`status` / `install` / `uninstall` / `verify-probe`）；WinUI 主界面与 `DeskMouse.Cli.exe status --json` 均展示 `inputBackend`、`virtualHidReady`、`virtualHidVersion`、`fallbackReason`。
+> MSI 的 `UpgradeCode` 保持 `1D6CDDD7-00F8-4287-A61E-7653820EBC2E` 不变，`MajorUpgrade` 可直接覆盖升级 1.1.0 / 1.2.0 / 1.3.0 / 1.3.1 / 1.3.2。
+
+## 能力概览
+
+- **右触控板相对鼠标移动**：带死区、亚像素累积与抬手重置，首次触摸不会跳指针；滑行时触控板 LRA 发出轻柔刻度反馈
+  （累积约 `0.045` 归一化欧氏距离且距上次 ≥ `18ms` 才发一次，抬手清累积器）。
+- **左触控板 2D 滚轮**：垂直 + 水平滚轮，可单独设置灵敏度和反转方向；每次实际滚轮输出伴随一次清脆的 Left 侧 LRA tick
+  （距上次 ≥ `25ms` 才发）。
+- **触控板震动反馈**：`trackpadHapticsEnabled`（默认开）+ `trackpadHapticsStrength`（`Low` 轻柔 / `Medium` 适中 / `High` 明显）；
+  通过 SDL 当前手柄接口路径共享打开 HID，写 Triton `0x82 HAPTIC_COMMAND` 驱动左右触控板的独立 LRA。读不到路径、打不开或写失败都会静默降级，不阻塞主轮询线程。
+- **双触控板按压**：`RightTrackpadClick`（右板按压）默认→ 鼠标左键（沿用 18px 防误拖点击锁）；左触摸板专注纯净 2D 滚轮（`LeftTrackpadClick` 默认未绑定，右键走左肩键 `L1`）。若手动绑定左板按压，仍保留滚动活动后 120ms 保护窗（实际输出滚轮刻度或位移 `>= 0.06` 才激活；落板微抖 `0.01~0.03` 不误触发）与 75ms 防弹跳，
+  被接受的按压触发一次 `0x82 command=0x02 (CLICK_STRONG)` 触觉（Left/Right 侧），被门控拦截时不震动；按住已接受的左板按压期间暂停左板滚轮输出，抬起后清空余量恢复。
+- **默认键位（12 条）**：`R1` 左键、`L1` 右键、`A` Enter、`B` Esc、`X` 右 Ctrl（唤醒豆包语音输入，按下/松开直通；
+  v1.1.0 起标准键改用 `wVk=0 + wScan=硬件扫描码 + KEYEVENTF_SCANCODE`，Windows 才会把右 Ctrl 的 `WM_KEYDOWN.wParam` 派发为 `VK_CONTROL (0x11)`，TSF 输入法才识别）、
+  `Y` 中键、十字键方向键、`RightTrackpadClick` 左键、`View`（双框视图键）切换 Win11 触摸键盘；其余按钮（`LeftTrackpadClick`、`L4/L5/R4/R5`、`Menu/Steam`、`L2Click/R2Click` 等）可在界面或用 CLI 动态绑定。
+- **音频转震动驱动联动（`AudioHapticsConfig` / `AudioHapticsManager`）**：默认指向 `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe`，支持 WinUI 卡片（状态显示、`GetOpenFileNameW` 浏览、保存路径、一键启停、`SC_LIZARD_RESCUE=0` 开关、同目录 `USBPcapSetup-*.exe` 温和提示）、托盘右键菜单「音频转震动」一键勾选切换，以及 CLI `audio-haptics status|start|stop`；启动防双开并注入 `SC_LIZARD_RESCUE=0`，关闭优先 `CloseMainWindow()` 等待最多 1500ms 再兜底强杀进程树。
+- **WinUI 3 托盘界面**：状态卡片、权限状态、当前手柄、Steam 状态、灵敏度与键位编辑、暂停/恢复、立即重载、
+  Steam 模板预览与写入、最近 30 条运行日志。核心参数卡片新增「触控板震动反馈」开关与强度下拉框；
+  滚轮反转标签改为「反转垂直滚轮（自然滚动：手指下滑内容下移）」/「反转水平滚轮方向」。
+  关闭主窗口只隐藏到托盘；托盘右键菜单新增带 `MF_CHECKED` 勾选状态的
+  「左触控板自然滚动（反转垂直）」与「触控板震动反馈」，点击即保存 `config.json` 并热重载，无需打开主窗口。
+- **配置与热重载**：`config.json` 原子保存；运行中的 `DeskMouse.exe` 约 0.3 秒防抖后热重载引擎，
+  WinUI 界面约每 1.5 秒轮询外部配置并自动刷新，全程不重启窗口。坏配置自动备份为 `config.bad-<UTC>.json` 并回退默认。
+- **Steam 礼让**：默认 `OffWhileSteam` 模式下，发现 `steam.exe` 立即释放全部按键并让出手柄，
+  状态变为 `YieldedToSteam`；Steam 完全退出并连续 6 秒探测不到后自动恢复 `Active`。新增 `OffOnlyInGame`：
+  `NoSteam → Active`、`SteamIdle → Active`、`InGame → Yield`；退出游戏 `InGame → SteamIdle` 等 400ms `InGameReclaimDebounce` 后收回，
+  Steam 退出仍是 6 秒 `ResumeDebounce`。也支持 `Manual` 手动礼让。`Mode` setter 统一走 `ComputeShouldYield()`，运行中切换模式不会残留旧礼让态。
+- **Steam VDF 模板同步**：`mapped` 模式把当前配置映射到 10 个 Steam 桌面布局槽位，写入
+  `<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf`；`blank` 模式克隆真实 `desktop_neptune.vdf` 生成
+  `<Steam>\controller_base\templates\controller_triton_desk_mouse_blank.vdf`（27 个 group 全 `disabled`、删除 `inputs/settings/gameactions`、
+  清空 `action_layers`、保留 `actions`/`preset`/`group_source_bindings` 骨架、`settings.left_trackpad_mode = right_trackpad_mode = 0`），
+  配 `OffOnlyInGame` 使用。找不到真实基线直接报错，绝不用残缺内置骨架。两种模式都不改 Steam 的云同步 autosave（`413080` 目录）。
+- **左扳机组合键层（`leftTriggerHold`，v1.4.0 默认启用）**：模拟量迟滞阈值（进入 `0.65` / 退出 `0.45`）；默认开启并预设 **`LT + B = Backspace`（删除）**、**`LT + A = Space`（空格）**；切层时先抬起旧层全部按住动作并重播种按键集合，按住键切层绝不卡键、绝不误弹回触发；`fallthroughToBase = true` 让未单独配置的按键回落基础绑定（支持 WinUI 主界面「LT 组合键（按住左扳机）」卡片与 CLI `--layer leftTrigger` 编辑）。
+- **右扳机 8 扇区轮盘（`rightTriggerHold`，Phase A 口子）**：纯逻辑 `RadialMenuStateMachine`（0=正上顺时针 8 扇区、`atan2(x,-y)`、
+  wrap `[-180,180)`、角度迟滞 6°、中心死区 0.35 + 迟滞 0.05、`SessionId` 递增、换格触发 `PulseRadialSelectionChanged`）；
+  `IRadialMenuHost` / `NullRadialMenuHost` 预留 UI 口子；轮盘打开时优先于左扳机层并 flush 旧层。默认关闭，本阶段没有轮盘 UI。
+- **内置系统动作**：`SystemAction: ToggleTouchKeyboard` 安全调起/切换 Windows 11 触摸键盘（优先 COM `ITipInvocation.Toggle(GetDesktopWindow())`，
+  回退启动 `CommonProgramFiles\microsoft shared\ink\TabTip.exe`），在独立 STA 后台线程执行，绝不阻塞 125Hz 输入轮询线程。
+- **安全的 0 秒 Lizard Mode 恢复**：仅当释放原因为 `PauseOrSuspend` / `ProcessExit` **且** `SteamWatcher.State == NoSteam` 时，
+  才向 Triton 发送 64 字节恢复帧 `[0x01,0x85,0…]`（`ID_SET_DEFAULT_DIGITAL_MAPPINGS`）与 `[0x01,0x8E,0…]`（`ID_LOAD_DEFAULT_SETTINGS`）；
+  `YieldToSteam`（含进游戏交权）绝不发送。
+- **输入后端（VHF 虚拟 HID + 自动降级）**：`CompositeInputInjector` 优先通过 `VhfHidClient` 把键盘、相对鼠标、鼠键与 2D 滚轮注入自研 UMDF2 + VHF 虚拟 HID 驱动（`VhfVirtualHid`）；
+  驱动未安装或发生故障时，在零按键/鼠键按住的安全边界无感降级到 `Win32InputInjector`（`Win32SendInput`），并在 `runtime-status.json`、`DeskMouse.Cli.exe status --json` 与主界面状态卡展示 `inputBackend`、`virtualHidReady`、`virtualHidVersion` 与 `fallbackReason`。`ToggleTouchKeyboard` 始终走 Win32。
+- **免 UAC 提权开机自启**：MSI 安装/升级时在 `InstallFiles` 之后以 SYSTEM 身份注册计划任务
+  `\SteamControllerDesk\AutoStart`；登录后延迟 3 秒以 `HighestAvailable` + `--minimized` 静默启动托盘程序，
+  不再弹 UAC。卸载时用 `System64Folder\schtasks.exe` 删除计划任务。
+- **Agent 友好**：所有 CLI 命令支持 `--json`（UTF-8 干净 JSON）、`schema --json` 自描述，退出码 0/1/2 语义固定。
+
+## 一期键位总表
+
+| 手柄按钮 | 配置规范名 / 别名 | 默认绑定（配置文本） | 作用 |
+|---|---|---|---|
+| R1 右肩键 | `RightShoulder` / `R1` | `MouseButton: Left` | 鼠标左键 |
+| L1 左肩键 | `LeftShoulder` / `L1` | `MouseButton: Right` | 鼠标右键 |
+| A 下方面键 | `South` / `A` | `Key: Return` | Enter |
+| B 右方按键 | `East` / `B` | `Key: Escape` | Esc |
+| X 左方按键 | `West` / `X` | `Key: RightControl` | 右 Ctrl：直通按下/松开，唤醒豆包等语音输入 |
+| Y 上方按键 | `North` / `Y` | `MouseButton: Middle` | 鼠标中键 |
+| 十字键上 | `DPadUp` | `Key: Up` | ↑ |
+| 十字键下 | `DPadDown` | `Key: Down` | ↓ |
+| 十字键左 | `DPadLeft` | `Key: Left` | ← |
+| 十字键右 | `DPadRight` | `Key: Right` | → |
+| 右触控板按压 | `RightTrackpadClick` | `MouseButton: Left` | 鼠标左键（沿用 18px 防误拖点击锁） |
+| View 视图键（双框键） | `View` | `SystemAction: ToggleTouchKeyboard` | 唤起 / 收起 Windows 11 系统触摸键盘 |
+| **LT + B**（按住左扳机 ≥ 0.65） | `leftTriggerHold.bindings["East"]` | `Key: Backspace`（可用别名 `Key: Back`） | 删除键（Backspace，HID `0x2A`） |
+| **LT + A**（按住左扳机 ≥ 0.65） | `leftTriggerHold.bindings["South"]` | `Key: Space` | 空格键（Space，HID `0x2C`） |
+
+| 触控板 | 默认行为 | 相关配置（默认值） |
+|---|---|---|
+| 右触控板 | 相对鼠标移动（首次防跳、亚像素累积、抬手重置）+ 滑行 LRA tick | `mouseSensitivity = 1200`，`mouseDeadzone = 0.0005` |
+| 左触控板 | 2D 滚轮（垂直 + 水平）+ 滚轮刻度 LRA tick | `scrollSensitivity = 32`，`invertVerticalScroll = false`，`invertHorizontalScroll = false` |
+| 右触控板按压 | 鼠标左键 + Right 侧 `CLICK_STRONG` 触觉 | `RightTrackpadClick = MouseButton: Left` |
+| 左触控板按压 | 默认未绑定（专注纯净 2D 滚轮；若手动绑定则启用滚动后 120ms 防误按 + 75ms 防弹跳） | 默认不写入 `bindings` |
+
+触觉默认：`trackpadHapticsEnabled = true`，`trackpadHapticsStrength = Medium`。旧版 `config.json` 缺这两个字段时自动取默认值。
+
+### 触控板 LRA 触觉协议（已核实）
+
+- SDL 3.4.22 的 `SDL_RumbleGamepad` 只驱动握把大马达（`0x80`）；关闭 `SETTING_LIZARD_MODE` 后固件不再自动发触控板震动。
+  因此本工具直接写 Triton 的短输出报告（Windows `SDL_hid_write` 返回 64 = HIDAPI 补齐后的输出报告长度，按“≥ 报告长度”判成功）。
+- **`0x82 HAPTIC_COMMAND`（4 字节）**：`[0]=0x82`、`[1]=side`（`0=左`、`1=右`、`2=双侧`）、
+  `[2]=command`（`0=停止全部`、`1=CLICK/TICK 轻`、`2=CLICK_STRONG 重`）、`[3]=gain_db`（有符号 int8，范围 -23..24）。
+- **`0x81 HAPTIC_PULSE`（8 字节，本工具不发送）**：`[0]=0x81`、`[1]=side`、`[2..3]=on_us`、`[4..5]=off_us`、`[6..7]=repeat_count`（均 u16 小端）。
+  注意 **0x81 的 side 与 0x82 相反**：`0=右`、`1=左`、`2=双侧`；本工具为免踩坑只发送 0x82，但保留 0x81 打包辅助并做离线字节序断言。
+- 强度 → `gain_db`：`Low = -6`、`Medium = -3`、`High = 0`；左右两侧都用 4 字节 `0x82` 报告
+  （`[0x82, 0x00, 0x01, gain]` 左板、`[0x82, 0x01, 0x01, gain]` 右板）。
+- 寻址：手柄打开后取 `SDL_GetGamepadPath` 的精确路径（Puck `28DE:1304` 有 MI_02..MI_05 四个槽位 + usage `0x0002` 的底座接口；
+  只开 SDL 正在使用的那条 usage `0xFF00/0x0001` 路径），`SDL_hid_open_path` 共享打开，`SDL_hid_write` 写报告。
+  所有 HID I/O 在独立后台线程执行；手柄断开/暂停/礼让 Steam/退出时同步关闭句柄，打不开或写失败静默降级。
+
+默认未绑定但可通过 `config bind` 使用的按钮：`L4`、`L5`、`R4`、`R5`、`Menu`、`Steam`、
+`LeftTriggerClick`（`L2Click`）、`RightTriggerClick`（`R2Click`）。
+`config bind` 接受全部规范名与上述别名（共 21 个规范按键），大小写不敏感。
+动作还支持内置系统动作 `SystemAction: ToggleTouchKeyboard`（切换 Windows 触摸键盘）。
+
+## 系统架构
+
+```
+                     +----------------------------------------------+
+                     |  DeskMouse.Cli.exe（中权限，asInvoker）       |
+                     |  schema / status / config / sync-steam /      |
+                     |  autostart / probe                            |
+                     +----------------------+-----------------------+
+                                            | 原子写 config.json
+                                            v
+   %LOCALAPPDATA%\SteamControllerDesk\  config.json
+                                        runtime-status.json
+                                        startup.log
+                                            ^ ConfigWatcher 300ms 防抖热重载
+                                            |
+   +--------------------+   SDL3 HIDAPI  +--+------------------------------------------+
+   | Steam Controller    | --------------> | DeskMouse.exe（WinUI 3，高权限托盘）      |
+   | controller_triton   |                |  DeskMouseEngine（约 125Hz 轮询）         |
+   +--------------------+                 |    -> InputMapper 状态机                  |
+                                          |    -> Win32InputInjector（SendInput）     |
+                                          |  SteamWatcher / ConfigWatcher / 托盘 / UI |
+                                          +----------------------+-------------------+
+                                                                  | steam.exe 在运行时默认礼让
+                                                                  v
+                               Steam 桌面布局（controller_triton_desk_mouse.vdf）
+```
+
+### 组件职责
+
+- **DeskMouse.Core**（`net8.0-windows`）：SDL3 P/Invoke 后端、`InputMapper` 状态机、VHF 虚拟 HID 客户端与 `CompositeInputInjector` 自动降级、Win32 `SendInput` 注入、
+  `SteamWatcher`、`ConfigStore`/`ConfigWatcher`、`ScheduledTaskAutoStart`、`DeskMouseEngine`、运行态存储。
+  零第三方 NuGet 依赖。
+- **DeskMouse.VhfHid**（`native/DeskMouse.VhfHid/`）：自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动（键盘 + 相对鼠标 + 2D 滚轮）。
+- **DeskMouse.VhfSetup**（`net8.0-windows`）：独立虚拟 HID 驱动安装、卸载、状态检查与 `WH_KEYBOARD_LL`/`WH_MOUSE_LL` 实机验收探针工具。
+- **DeskMouse.SteamSync**（`net8.0`）：VDF 解析/生成/校验、Steam 目录探测、只读巡检、模板同步。
+- **DeskMouse.Cli**（`net8.0-windows`，`asInvoker` 中权限）：`CliCommandRunner` 解析全部参数并输出中文/JSON；
+  `CliDependencies` 可注入替身以离线测试。
+- **DeskMouse.App**（WinUI 3，`requireAdministrator`）：`Program` 单实例互斥 + `--minimized`；
+  `MainWindow` 界面；`TrayIconManager` 纯 Win32 托盘（Shell_NotifyIcon + 子类化窗口过程）；
+  启动早期日志写入 `startup.log`。
+- **三套离线测试**：`DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`（独立控制台自检程序，无 xUnit 依赖）。
+
+### 高权限 / 中权限边界
+
+- `DeskMouse.exe` 的清单是 `requireAdministrator`；托盘常驻由计划任务以 `HighestAvailable` 启动，
+  因此引擎处于高完整性级别，可向以管理员运行的窗口（以及部分提权的输入法悬浮窗口）注入 `SendInput`，
+  不受 UIPI 对低权限进程的限制。
+- `DeskMouse.Cli.exe` 的清单是 `asInvoker`，始终以调用者权限运行；只有 `autostart on/off` 需要管理员，
+  非管理员会得到中文提示和退出码 1，不会做任何修改。
+- CLI 修改 `config.json` 后，运行中的 `DeskMouse.exe` 自动热重载；不需要也不应该重启主程序。
+- MSI 的安装期自定义动作由 Windows Installer 以 SYSTEM 身份执行（`Execute=deferred`、`Impersonate=no`），
+  因此注册计划任务时不需要用户再次确认 UAC。
+
+### 关键路径
+
+| 用途 | 路径 |
+|---|---|
+| 安装目录 | `C:\Program Files\Steam Controller Desk\` |
+| 主程序 | `C:\Program Files\Steam Controller Desk\DeskMouse.exe` |
+| CLI | `C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe` |
+| 配置 | `%LOCALAPPDATA%\SteamControllerDesk\config.json` |
+| 运行态 | `%LOCALAPPDATA%\SteamControllerDesk\runtime-status.json` |
+| 启动诊断日志 | `%LOCALAPPDATA%\SteamControllerDesk\startup.log`（不可写时回退 `%TEMP%\DeskMouse-startup.log`） |
+| 计划任务 | `\SteamControllerDesk\AutoStart` |
+| Steam 模板 | `<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf` |
+| 开始菜单快捷方式 | `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Steam Controller 桌面鼠\Steam Controller 桌面鼠.lnk` |
+| MSI（构建产物，不入库） | `installer\out\SteamControllerDesk-1.4.0.msi` |
+| 发布目录（构建产物，不入库） | `publish\` |
+| UIPI 排查辅助（只读） | `scripts\inspect-integrity.ps1`（读取指定进程的令牌完整性级别，用法见交接手册） |
+
+`runtime-status.json` 由引擎在状态变化或约每 1 秒心跳时原子写入；`status` 通过 PID 判活，PID 已退出的残留文件会标记
+`staleStatusFile=true`。界面里的「运行日志」只保留最近 30 条内存记录，不落盘；启动失败细节看 `startup.log`。
+
+## Agent CLI 全部命令示例
+
+安装后的默认路径：
+
+```powershell
+$cli = 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe'
+```
+
+全局选项（可放在命令任意位置）：`--json` 输出干净 UTF-8 JSON；`--config <path>` 覆盖配置文件路径
+（`status` 同时读取同目录的 `runtime-status.json`，便于隔离测试）；`--help` / `-h`。
+退出码：`0` 成功，`1` 运行失败（含权限不足、Steam 目录不可用等），`2` 参数错误或配置校验失败。
+出错且带 `--json` 时 stdout 也是 `{ "ok": false, "error": "...", "errorCode": "..." }`，stderr 另附中文说明。
+
+### 帮助与自发现
+
+```powershell
+& $cli help
+& $cli help sync-steam
+& $cli help config
+& $cli schema --json
+```
+
+`schema --json` 返回合法按钮名（含别名）、全部合法键名、鼠标按键名、动作种类、配置字段/约束/默认值、Steam 同步槽位、
+命令表、示例与 `defaultConfig`。
+
+### 状态
+
+```powershell
+& $cli status --json
+```
+
+关键字段：`engineRunning`、`staleStatusFile`、`statusPath`、`runtimeStatus`（原始状态对象：`pid`、`state`、`steamState`、
+`controllerName`、`foregroundElevated`、`bindingsCount`、`inputBackend`、`inputBackendName`、`lastMessage`）、`steam.running/gameRunning/state`、
+`configValid`、`bindingsCount`、`autoStartEnabled`、`autoStartTaskName`、`autoStartExePath`。
+`state` 取值：`Active` / `YieldedToSteam` / `Paused` / `NoController` / `Error`。
+
+### 配置读写
+
+```powershell
+& $cli config path
+& $cli config get --json
+& $cli config set mouseSensitivity 1500 --json
+& $cli config set mouseDeadzone 0.001 --json
+& $cli config set scrollSensitivity 24 --json
+& $cli config set invertVerticalScroll true --json
+& $cli config set invertHorizontalScroll true --json
+& $cli config set trackpadHapticsEnabled false --json
+& $cli config set trackpadHapticsStrength High --json
+& $cli config set steamCoexistenceMode Manual --json
+& $cli config set steamCoexistenceMode OffWhileSteam --json
+& $cli config set steamCoexistenceMode OffOnlyInGame --json
+& $cli config set autoStart true --json
+& $cli config set audioHaptics.disableLizardRescue true --json
+& $cli config set leftTriggerHold.enabled true --json
+& $cli config bind R1 "MouseButton: Left" --json
+& $cli config bind L1 "MouseButton: Right" --json
+& $cli config bind X "Key: rctrl" --json
+& $cli config bind X "Key: RightControl" --json
+& $cli config bind L4 "Key: Backspace" --json
+& $cli config bind East "Key: Back" --layer leftTrigger --json
+& $cli config bind South "Key: Space" --layer leftTrigger --json
+& $cli config bind East "None" --layer leftTrigger --json
+& $cli config bind Y "MouseButton: Middle" --json
+& $cli config bind RightTrackpadClick "MouseButton: Left" --json
+& $cli config bind LeftTrackpadClick "MouseButton: Right" --json
+& $cli config bind West "SystemAction: ToggleTouchKeyboard" --json
+& $cli config bind R1 "None" --json
+& $cli config reset --json
+```
+
+| `config set` 字段 | 类型 | 默认值 | 约束 / 说明 |
+|---|---|---|---|
+| `mouseSensitivity` | number | `1200` | 大于 0 的有限数字 |
+| `mouseDeadzone` | number | `0.0005` | `[0, 1)` |
+| `scrollSensitivity` | number | `32` | 大于 0 的有限数字 |
+| `invertVerticalScroll` | boolean | `false` | `true` / `false` |
+| `invertHorizontalScroll` | boolean | `false` | `true` / `false` |
+| `trackpadHapticsEnabled` | boolean | `true` | `true` / `false`，是否启用左右触控板 LRA 触觉反馈 |
+| `trackpadHapticsStrength` | enum | `Medium` | `Low`（轻柔，-6 dB）/ `Medium`（适中，-3 dB）/ `High`（明显，0 dB） |
+| `steamCoexistenceMode` | enum | `OffWhileSteam` | `OffWhileSteam`（开 Steam 即礼让）/ `OffOnlyInGame`（仅游戏时礼让，推荐配 Steam 桌面清零）/ `Manual`（仅手动） |
+| `autoStart` | boolean | `false` | 仅配置标记；真实的计划任务用 `autostart on/off` 或界面开关管理 |
+| `audioHaptics.executablePath` | string | `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe` | 音频转震动驱动路径（允许为空字符串表示未配置） |
+| `audioHaptics.disableLizardRescue` | boolean | `true` | 启动子进程时自动注入 `SC_LIZARD_RESCUE=0` |
+| `leftTriggerHold.enabled` | boolean | `true` | 是否启用左扳机（LT）组合键修饰层 |
+
+- `config bind <button> <action> [--layer base|leftTrigger]`：未传 `--layer` 时默认 `base`；传 `--layer leftTrigger` 时写入 `config.LeftTriggerHold.Bindings[canonicalButton]`，设为 `None` 时移除该条目使其回落基础层；`<action>` 合法格式：`MouseButton: Left` / `MouseButton: Right` / `MouseButton: Middle`、
+  `Key: <合法键名>`、`SystemAction: ToggleTouchKeyboard`、`None`。键名大小写不敏感，支持别名（`rctrl` → `RightControl`、`enter` → `Return`、
+  `esc` → `Escape`、`back` → `Backspace`、`del` → `Delete` 等）。
+- 保存时按钮键会规范化为规范名（`R1` → `RightShoulder`），`base` 层同义旧条目被替换（`None` 写为 `"None"`）；`leftTrigger` 层 `None` 移除条目。
+- `config set` / `bind` / `reset` 成功 JSON 都包含 `hotReload: true`、`configPath` 与完整新配置（`config bind` 另含 `layer` 与 `leftTriggerBindingsCount`）。
+- 合法键盘键名完整列表用 `schema --json` 的 `validKeyNames` 查询。
+
+### Steam 模板同步
+
+```powershell
+& $cli sync-steam --inspect --json
+& $cli sync-steam --dry-run --json
+& $cli sync-steam --apply --json
+& $cli sync-steam --dry-run --mode blank --json
+& $cli sync-steam --apply --mode blank --json
+& $cli sync-steam --apply --inspect --json
+& $cli sync-steam --apply --steam-dir "C:\Program Files (x86)\Steam" --json
+```
+
+- 默认（不传 `--apply`）是 **dry-run 只读预览**，不创建目录、不写任何文件。
+- `--apply` 才原子写入 `<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf` 并回读校验；
+  不修改 `413080` 的云同步 autosave。
+- `--mode mapped|blank`（默认 `mapped`）。`--mode blank` 生成配 `OffOnlyInGame` 的「全清零透传」模板
+  `<Steam>\controller_base\templates\controller_triton_desk_mouse_blank.vdf`（标题 `Steam Controller 桌面清零 (DeskMouse 接管)`）：
+  必须存在真实 `controller_base\desktop_neptune.vdf`（缺失直接报错，**不会**回退内置最小骨架）；遍历全部 group 设置 `mode="disabled"` 并彻底删除
+  `inputs` / `settings` / `gameactions`，清空 `action_layers`，保留 `actions` / `preset` / `group_source_bindings` 骨架与
+  `settings.left_trackpad_mode = right_trackpad_mode = 0`；校验全树零 `binding` 节点、零 `key_press/mouse_button/mouse_wheel/xinput_button/controller_action`。
+- `--inspect` 只读巡检当前账号的 `configset_controller_triton.vdf`、按序列号生效的 `configset_<serial>.vdf` 与 `413080` 桌面布局，输出 `inspection` 报告
+  （`effectiveLayoutPath`、`effectiveLayoutIsTriton`、`actualControllerType`、`keySummaries`、`warnings` 等）。
+  当检测到序列号 `configset_<serial>.vdf` 含 `413080` 条目时：若对应 `413080\<serial>.vdf` 存在且为 `controller_triton` 则优先纳入有效布局识别；若缺失则在 `warnings` 中明确告警 Steam 会回退到内置 `steamdesktop.vdf` 造成冲突。
+- 模板固定覆盖 10 个 Steam 槽位：`R1 L1 A B X Y DPadUp DPadDown DPadLeft DPadRight`。
+  `None`、锁定槽位缺失或 Steam 不支持的动作会给出中文 `warnings` 并回退为槽位默认动作；
+  不在 10 个槽位内的绑定（如 `L4`、`Key: Backspace` 等）同样告警并被忽略。
+- 顶层结果字段：`ok`、`mode`、`dryRun`、`written`、`verified`、`steamDir`、`targetPath`、`baselineSource`、
+  `templateMode`、`diffSummary`、`generatedVdf`、`appliedBindings`、`appliedTrackpadModes`、`warnings`、`nextStepGuide`、`profile`、`mapping`。
+- `--inspect` 报告的每个 `SteamDesktopLayoutScan` 新增 `isEffectivelyBlank`、`enabledGroupCount`、`nonDisabledGroups`；
+  顶层 `SteamDesktopLayoutReport` 新增 `effectiveLayoutIsBlank`（WinUI 的「仅游戏时礼让」提示条据此显示）。
+
+### 配置 schema v3 与扩展层
+
+`config.json` 的 `schemaVersion` 现为 **3**。读取 `schemaVersion == 1` 的旧配置时会按 `V1ToV2 → V2ToV3` 链式**无损迁移**并原子写回 v3；读取 `schemaVersion == 2` 时按 `V2ToV3` 无损迁移：
+保留所有灵敏度、反转滚轮、Steam 模式、触觉设置、`audioHaptics` 路径与已有按键绑定；若 `LeftTriggerHold` 为 `null` 或处于未启用且无绑定的默认占位状态，则自动补齐并启用默认 LT 组合键（`LT+B=Backspace`、`LT+A=Space`）；若用户此前已经自定义过 `LeftTriggerHold`（已启用或有绑定），则原样保留绝不覆盖。`schemaVersion > 3` 被拒绝（坏配置按原逻辑备份并回退默认）。
+
+```jsonc
+{
+  "schemaVersion": 3,
+  "leftTriggerHold": {          // 左扳机迟滞修饰层，v1.4.0 默认启用
+    "enabled": true,
+    "enterThreshold": 0.65,
+    "exitThreshold": 0.45,
+    "fallthroughToBase": true,
+    "bindings": {
+      "East": "Key: Backspace",
+      "South": "Key: Space"
+    }
+  },
+  "rightTriggerHold": {         // 右扳机 8 扇区轮盘（Phase A 只有状态机与 UI 口子），默认关闭
+    "enabled": false,
+    "enterThreshold": 0.65,
+    "exitThreshold": 0.45,
+    "radialMenu": {
+      "innerDeadzone": 0.35,
+      "deadzoneHysteresis": 0.05,
+      "angularHysteresisDegrees": 6.0,
+      "rotationOffsetDegrees": 0.0,
+      "items": []
+    }
+  }
+}
+```
+
+可通过 WinUI 主界面「LT 组合键（按住左扳机）」卡片、CLI `config set leftTriggerHold.enabled` / `config bind ... --layer leftTrigger` 或直接编辑 `config.json` 管理 `leftTriggerHold`。
+`SystemAction: ToggleTouchKeyboard` 可直接用 `config bind <button> "SystemAction: ToggleTouchKeyboard"` 绑定到任意按钮。
+
+### 音频转震动驱动联动
+
+```powershell
+& $cli config set audioHaptics.executablePath "C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe" --json
+& $cli config set audioHaptics.disableLizardRescue true --json
+& $cli audio-haptics status --json
+& $cli audio-haptics start --json
+& $cli audio-haptics stop --json
+```
+
+- `audio-haptics status` 只读探测进程（按规范化路径或进程名 `音频转震动` 匹配）与同目录 `USBPcapSetup-*.exe` 存在性；
+- `audio-haptics start` 幂等防双开，校验文件存在并设置 `WorkingDirectory`，按 `disableLizardRescue` 注入 `SC_LIZARD_RESCUE=0`；
+- `audio-haptics stop` 优先调用 `CloseMainWindow()` 等最多 1500ms（让驱动清理 PCM），超时再强杀进程树。
+
+### 计划任务自启
+
+```powershell
+& $cli autostart status --json
+& $cli autostart xml --exe "C:\Program Files\Steam Controller Desk\DeskMouse.exe" --json
+& $cli autostart xml --json
+# 以下两条需要管理员 PowerShell；普通权限返回 errorCode=permission_denied 与退出码 1
+& $cli autostart on --exe "C:\Program Files\Steam Controller Desk\DeskMouse.exe" --json
+& $cli autostart off --json
+```
+
+任务名 `\SteamControllerDesk\AutoStart`，XML 含 `LogonTrigger` + `<Delay>PT3S</Delay>`、
+`GroupId=S-1-5-32-544`（Administrators 组 SID）、`RunLevel=HighestAvailable`、`--minimized` 参数。
+`--exe` 省略时默认使用与 `DeskMouse.Cli.exe` 同目录的 `DeskMouse.exe`。
+
+### 手柄探测
+
+```powershell
+& $cli probe --seconds 2 --json
+& $cli probe --seconds 10 --json
+```
+
+默认 2 秒、上限 30 秒、50ms 轮询一次。返回 `connected`、`deviceName`、`buttons`（采样期间按下过的规范名并集）、
+`rawSdlButtons`（采样期间检测到的原始 `SDL_GamepadButton` 编号 `0..25` 并集）、`leftTouchpad`/`rightTouchpad`（`down`、`x`、`y`、`pressure`）、
+`leftTouchpadMaxPressure` / `rightTouchpadMaxPressure` 与 `lastError`；结束时总会 `Release()` + `Dispose()`。
+
+### 隔离配置路径
+
+```powershell
+& $cli --config "$env:TEMP\desk-mouse-test\config.json" config get --json
+& $cli --config "$env:TEMP\desk-mouse-test\config.json" status --json
+& $cli --config "$env:TEMP\desk-mouse-test\config.json" schema --json
+```
+
+指定 `--config` 后，`status` 读取同目录的 `runtime-status.json`，不会触碰真实 `%LOCALAPPDATA%` 下的配置。
+
+## 构建、离线测试与 MSI 打包
+
+### 环境要求
+
+- Windows 10 1809+ / Windows 11 **x64**，PowerShell 5.1 或 PowerShell 7（脚本只用两者都支持的语法，并保存为 UTF-8 BOM）；
+- .NET 8 SDK：默认使用 `%LOCALAPPDATA%\Microsoft\dotnet\dotnet.exe`，不存在时回退 PATH 中的 `dotnet.exe`；
+- 运行 WinUI 3 应用需要 Windows App Runtime 1.8（未随仓库提供）；
+- 首次执行 `ensure-sdl3.ps1` 会从 SDL 官方 GitHub Release 下载 **SDL3 3.4.22** 的 `win32-x64` 包并校验 SHA-256，
+  只解压 `native\win-x64\SDL3.dll`；
+- 首次准备 WiX 需要 NuGet 网络；之后可离线复用 `installer\.tools`。
+
+### 一键构建 + 离线测试
+
+```powershell
+cd C:\src\steam-controller-desk-mouse
+pwsh -File .\scripts\build.ps1
+```
+
+脚本步骤：
+
+1. 调用 `scripts\ensure-sdl3.ps1`，保证 `native\win-x64\SDL3.dll` 存在；
+2. 用 .NET 8 SDK 执行 `dotnet build SteamControllerDesk.sln -c Release -warnaserror -p:Platform=x64`，
+   编译全部 8 个项目：`DeskMouse.Core`、`DeskMouse.SteamSync`、`DeskMouse.Cli`、`DeskMouse.VhfSetup`、`DeskMouse.App`、
+   `DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`；
+3. 依次运行三套测试，并打印合计断言汇总；任一步失败立即非 0 退出。
+
+### 驱动编译、安装与探针验证（UMDF2 + VHF）
+
+环境要求：Visual Studio 2022 BuildTools（MSVC x64）、Windows 11 SDK `10.0.26100.0`；WDK 依赖包（`Microsoft.Windows.WDK.x64`）会在首次编译时自动下载并缓存到被 `.gitignore` 忽略的 `native\.wdk\`。
+
+```powershell
+# 1. 仅编译驱动并生成 .cat（不改本机信任根、不安装驱动）
+pwsh -File .\scripts\build-vhf-driver.ps1
+
+# 2. 编译并使用本地代码签名证书签名（公钥导出到 out\x64\DeskMouseVhfHid.cer，私钥留在 CurrentUser\My）
+pwsh -File .\scripts\build-vhf-driver.ps1 -Sign
+
+# 3. 管理员 PowerShell 下安装/验证/卸载（DeskMouse.VhfSetup.exe）
+$setup = '.\src\DeskMouse.VhfSetup\bin\x64\Release\net8.0-windows10.0.19041.0\DeskMouse.VhfSetup.exe'
+& $setup status --json
+& $setup install --driver-dir .\native\DeskMouse.VhfHid\out\x64 --cert .\native\DeskMouse.VhfHid\out\x64\DeskMouseVhfHid.cer --json
+& $setup verify-probe --json
+& $setup uninstall --json
+```
+
+### 生成 WiX 5 MSI
+
+```powershell
+pwsh -File .\installer\build-msi.ps1
+# 跳过测试（仅发布 + 打包）：
+pwsh -File .\installer\build-msi.ps1 -SkipTests
+# 可选参数：
+pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -WixVersion '5.0.2'
+```
+
+脚本实际流程：
+
+1. 调用 `scripts\ensure-sdl3.ps1`；
+2. 默认调用 `scripts\build.ps1`（编译 + 三套离线测试）；`-SkipTests` 时跳过；
+3. 清空 `publish\`，用 `dotnet publish`（`-c Release -r win-x64 --self-contained false -p:Platform=x64`）
+   发布 `DeskMouse.App`，校验 `DeskMouse.exe`、`DeskMouse.pri`、`App.xbf`、`MainWindow.xbf`、`SDL3.dll`；
+4. 把 `DeskMouse.Cli` 发布到**同一个** `publish\` 目录，校验 App 的 PRI/XBF/SDL3、共享的
+   `DeskMouse.Core.dll`/`DeskMouse.SteamSync.dll` 与两份独立的 `*.deps.json`、`*.runtimeconfig.json` 都在；
+   随后直接运行 `publish\DeskMouse.Cli.exe schema --json` 并解析结果（`tool=DeskMouse.Cli`、`version=1.2.0`）；
+5. 准备 WiX 5.0.2：`installer\.tools\wix.exe` 不存在时，执行
+   `dotnet tool install --tool-path installer\.tools wix --version 5.0.2`；并确保
+   `WixToolset.Util.wixext` 已在当前用户的 WiX 全局扩展缓存中（`wix extension add -g ...`，`WixQuietExec` 所需）；
+6. 执行 `wix build installer\Package.wxs -arch x64 -ext WixToolset.Util.wixext -o installer\out\SteamControllerDesk-1.2.0.msi`。
+   WiX 的 TEMP 与中间目录固定到 `installer\out\wix-temp`（部分受限环境中系统 `%TEMP%` 无法创建临时子目录），
+   构建成功会打印 MSI 路径与大小。
+
+本机实测产物：
+
+- `installer\out\SteamControllerDesk-1.2.0.msi`，**9.35 MB（9,801,728 字节）**；
+- `publish\` 共 **57 个文件**（含 `DeskMouse.exe`、`DeskMouse.Cli.exe`、`DeskMouse.pri`、`App.xbf`、
+  `MainWindow.xbf`、`SDL3.dll`、`Assets\DeskMouse.ico` 及全部依赖 DLL）；
+- 同目录还会生成 `SteamControllerDesk-1.2.0.wixpdb`（调试符号，非安装必需）。
+
+### MSI 内容与自定义动作
+
+- `Name="Steam Controller 桌面鼠"`、`Manufacturer="wuhao-igno"`、`Version="1.2.0"`、`Language="2052"`、
+  `Codepage="936"`、`Scope="perMachine"`、`Compressed="yes"`、`MediaTemplate EmbedCab="yes"`；
+- 沿用 v1.0.0 的 `UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"` 不变，`MajorUpgrade`（降级有中文提示）；
+  每次构建的 `ProductCode` 自动不同，升级时走 MajorUpgrade；
+- 安装目录 `C:\Program Files\Steam Controller Desk\`，`Files Include="..\publish\**"` 收录全部 57 个文件；
+- 开始菜单快捷方式「Steam Controller 桌面鼠」→ `[INSTALLFOLDER]DeskMouse.exe`；
+  **不绑定 MSI Icon 表**，从固定路径 exe 读取内嵌图标，避免升级后任务栏固定副本丢图标；
+- **安装/升级自定义动作**（`WixQuietExec`，`Execute=deferred`、`Impersonate=no`、`Return=ignore`）：
+  `"[INSTALLFOLDER]DeskMouse.Cli.exe" autostart on --exe "[INSTALLFOLDER]DeskMouse.exe"`；
+  排在 `InstallFiles` 之后，条件 `(NOT Installed OR REINSTALL OR UPGRADINGPRODUCTCODE) AND NOT REMOVE="ALL"`；
+- **卸载自定义动作**：`"[System64Folder]schtasks.exe" /Delete /TN "\SteamControllerDesk\AutoStart" /F`；
+  排在 `InstallInitialize` 之后、`RemoveFiles` 之前，条件 `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`，不依赖应用文件；
+- 两个动作都用 `WixToolset.Util.wixext` 的 `WixQuietExec`，不会闪黑框；退出码被忽略（`Return=ignore`），
+  即使任务注册/删除失败也不会让安装回滚。安装后可查看 MSI 日志里的 `WixQuietExec` 输出排查。
+
+### 安装、启动与卸载
+
+1. 双击 `installer\out\SteamControllerDesk-1.2.0.msi`（或 `msiexec /i ...`）。perMachine 安装会让 UAC 确认一次，
+   向导完成后文件落在 `C:\Program Files\Steam Controller Desk\`，并已注册计划任务与开始菜单快捷方式。
+   **从 v1.0.0 / v1.1.0 覆盖升级**：直接运行 1.2.0 MSI 即可（同一 `UpgradeCode` + `MajorUpgrade`，不必先手工卸载）；
+   `%LOCALAPPDATA%\SteamControllerDesk\config.json` 保留，旧配置缺失的 `trackpadHapticsEnabled` / `trackpadHapticsStrength`
+   自动按 `true` / `Medium` 生效；`schemaVersion: 1` 的旧配置会在首次读取时无损迁移为 v2 并自动补齐双触摸板按压绑定。
+2. **免 UAC 自启**：注销/重启后登录，计划任务延迟 3 秒以 `HighestAvailable` + `--minimized` 启动到托盘。
+   验收时也可直接运行 `schtasks /Run /TN "\SteamControllerDesk\AutoStart"` 模拟登录触发，不应再弹 UAC。
+3. 手动从开始菜单快捷方式启动 `DeskMouse.exe` 时，因为清单是 `requireAdministrator`，会弹一次 UAC；这是预期行为。
+   验证命令：
+
+   ```powershell
+   schtasks /Query /TN "\SteamControllerDesk\AutoStart" /XML
+   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' autostart status --json
+   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' status --json
+   ```
+
+4. 卸载：设置 → 应用 → 已安装的应用 → 「Steam Controller 桌面鼠」→ 卸载（或对该 MSI 选卸载）。
+   建议先从托盘菜单「退出程序」；卸载自定义动作会用 `schtasks.exe /Delete` 删除计划任务，并移除开始菜单快捷方式与安装目录。
+   `%LOCALAPPDATA%\SteamControllerDesk\` 下的用户配置、运行态与启动日志**不会**被 MSI 删除，需要时手工清理。
+
+完整的 GUI + 真机逐项验收步骤见 [`docs/computer-use-handoff.md`](docs/computer-use-handoff.md)。
+
+## Steam 模板启用 3 步引导
+
+1. **写入模板**：先确认当前配置已保存（必要时 `config reset` 回到一期默认），再执行：
+
+   ```powershell
+   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' sync-steam --apply --json
+   ```
+
+   确认返回 `ok=true`、`written=true`、`verified=true`，且 `targetPath` 指向
+   `<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf`。若 Steam 装在非默认位置，可加
+   `--steam-dir "D:\Steam"`。
+2. **在 Steam 里选用模板**：打开 Steam → 设置 → 控制器 → 桌面布局 → 模板 → 选中
+   **「Steam Controller 桌面鼠标」** → 应用并保存为当前桌面布局。
+3. **验证并回到桌面**：用 `sync-steam --inspect --json` 看 `inspection.effectiveLayoutIsTriton` 是否为 true；
+   然后退出 Steam（约 6 秒后 DeskMouse 自动恢复 `Active`）用 DeskMouse，或保持 Steam 运行让 Steam 接管。
+   若模板列表里暂时看不到「Steam Controller 桌面鼠标」，**完全退出并重启 Steam** 再看。
+
+### 仅游戏时礼让（OffOnlyInGame）+ 桌面清零布局
+
+1. 生成清零布局模板（默认 dry-run，确认后 `--apply`）：
+
+   ```powershell
+   & $cli sync-steam --dry-run --mode blank --json
+   & $cli sync-steam --apply --mode blank --json
+   ```
+
+   需要真实 `controller_base\desktop_neptune.vdf`（缺失会报错，不用内置骨架）；只写 `controller_triton_desk_mouse_blank.vdf`。
+2. 在 Steam → 设置 → 控制器 → 桌面布局中选用 **「Steam Controller 桌面清零 (DeskMouse 接管)」** 并保存；
+   `sync-steam --inspect --json` 的 `inspection.effectiveLayoutIsBlank` 应变为 `true`。
+3. 把共存策略设为 `OffOnlyInGame`（UI 选「仅游戏时礼让（推荐配 Steam 桌面清零）」，或 `config set steamCoexistenceMode OffOnlyInGame`）。
+   Steam 桌面空闲时由 DeskMouse 接管手柄；进入游戏立刻礼让，退出游戏 400ms 后收回。
+4. 如果选了 `OffOnlyInGame` 但当前 Steam 桌面布局不是清零布局，主界面会显示警告提示条引导先完成上面两步。
+5. 想回到旧流程：`config set steamCoexistenceMode OffWhileSteam`，Steam 桌面布局重新选「Steam Controller 桌面鼠标」。
+
+## 已知限制
+
+- **仅面向 2026 款 Steam Controller（`controller_triton`）与 Windows x64**；旧款 `controller_neptune` 未验证。
+- **Steam 共存策略**：默认 `OffWhileSteam` 只要发现 `steam.exe` 就立即放弃手柄，退出后 6 秒才恢复（推荐配 mapped 同步布局）。
+  `OffOnlyInGame` 只在 `InGame` 礼让（推荐配 blank 清零布局，否则 Steam 空闲时两套输入会打架）；
+  `Manual` 不会自动礼让，可用「暂停接管」手动让出（Steam 与 DeskMouse 同时读手柄可能产生竞争，不推荐日常使用）。
+- **Steam 模板只有 10 个槽位**（R1、L1、A、B、X、Y、十字键四向）。触摸板按压 `RightTrackpadClick` / `LeftTrackpadClick`（默认未绑定）与 `View`
+  由 DeskMouse 自己注入，不属于 10 个槽位，适配时安静忽略、不产生 warning；其他绑定（`L4/L5/R4/R5`、`Menu/Steam` 等）
+  在 `sync-steam` 中只会产生 warning 并被忽略；`None` 或 Steam 不支持的动作会回退为槽位默认动作。
+- **右扳机轮盘（`rightTriggerHold`）**：Phase A 只有配置结构、纯逻辑状态机与口子（`IRadialMenuHost` + `NullRadialMenuHost`），没有轮盘 UI 内容（默认关闭）；左扳机修饰层（`leftTriggerHold`）自 v1.4.0 起默认启用，并支持 WinUI 主界面卡片与 CLI 编辑。
+- **Lizard Mode 恢复**：只在 `PauseOrSuspend` / `ProcessExit` 且 `SteamWatcher.State == NoSteam` 时发送 0x85 / 0x8E；礼让 Steam 绝不发送。
+  `SDL_SendGamepadEffect` 失败时回退 HID 特征报告，仍失败则静默降级，不影响暂停/退出。
+- **L2/R2 扳机点击**：SDL 3.4.22 的 Triton HIDAPI 驱动尚未上报 `TRITON_*_TRIGGER_CLICK`，配置和映射逻辑已就绪，
+  但 `L2Click` / `R2Click` 目前不会触发，需等待 SDL 更新。
+- **UIPI / 完整性级别**：只有高权限运行的 `DeskMouse.exe` 才能向更高完整性级别的窗口注入。如果桌面显示
+  「标准用户（可能受 UIPI 拦截）」，说明引擎不是管理员，对提权窗口或输入法悬浮窗的点击可能被系统拦截。
+  Steam 以普通权限运行时，它的桌面布局合成点击也可能被以更高完整性运行的输入法进程（如 `ImeService`）拦截；
+  这属于 Windows UIPI 行为，排查方法见 `docs/computer-use-handoff.md` 的任务 5。
+- **运行时依赖**：需要 .NET 8 运行时与 Windows App Runtime 1.8；安装包不内置它们。首次 SDL3 下载与首次 WiX 安装需要网络。
+- **MSI 未签名**：可能出现 SmartScreen/UAC 的未知发布者提示，正式分发前应自行签名。
+- **卸载保留用户数据**：`%LOCALAPPDATA%\SteamControllerDesk\`（config、runtime-status、startup.log）不在 MSI 组件内。
+- **运行日志不持久**：UI 只显示最近 30 条内存日志；持久记录只有启动诊断 `startup.log`。
+- 休眠/唤醒、系统关机时会释放全部按键并关闭手柄句柄；若异常断开手柄，引擎在下一次轮询重新枚举（约 250ms 尝试一次）。
