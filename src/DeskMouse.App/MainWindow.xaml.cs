@@ -1,19 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
-using DeskMouse.Core.Coexistence;
-using DeskMouse.Core.Companion;
-using DeskMouse.Core.Config;
-using DeskMouse.Core.Input;
-using DeskMouse.Core.Input.Vhf;
-using DeskMouse.Core.Runtime;
-using DeskMouse.SteamSync;
+using DeskMouse.App.DaemonBridge;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -26,8 +18,9 @@ using Windows.UI;
 namespace DeskMouse.App;
 
 /// <summary>
-/// WinUI 3 主窗口：Fluent 卡片式状态 / 参数 / 键位 / Steam 同步 / 实时日志界面，
-/// 并在关闭时隐藏到系统托盘。所有界面状态只在 UI 线程读写。
+/// WinUI 3 主窗口（零 FFI 薄原生界面壳）：
+/// 通过 <see cref="DaemonProcessHost"/>（NDJSON 标准流）与 <see cref="DaemonCliClient"/>（CLI --json）
+/// 托管并桥接 Rust 原生核心 <c>desk-daemon.exe</c>。所有界面状态只在 UI 线程读写。
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -35,81 +28,107 @@ public sealed partial class MainWindow : Window
     private const int SwRestore = 9;
     private const string SteamSyncPreviewHint = "预览完成，尚未写入。确认后将写入上方路径。";
 
-    private static readonly (string Input, ControllerButton Button)[] SteamSyncSlots =
+    private static readonly (string CanonicalButton, string Action)[] DefaultBaseBindings =
     {
-        ("R1", ControllerButton.RightShoulder),
-        ("L1", ControllerButton.LeftShoulder),
-        ("A", ControllerButton.South),
-        ("B", ControllerButton.East),
-        ("X", ControllerButton.West),
-        ("Y", ControllerButton.North),
-        ("DPadUp", ControllerButton.DPadUp),
-        ("DPadDown", ControllerButton.DPadDown),
-        ("DPadLeft", ControllerButton.DPadLeft),
-        ("DPadRight", ControllerButton.DPadRight),
+        ("RightShoulder", "MouseButton: Left"),
+        ("LeftShoulder", "MouseButton: Right"),
+        ("South", "Key: Return"),
+        ("East", "Key: Escape"),
+        ("West", "Key: RightControl"),
+        ("North", "MouseButton: Middle"),
+        ("DPadUp", "Key: Up"),
+        ("DPadDown", "Key: Down"),
+        ("DPadLeft", "Key: Left"),
+        ("DPadRight", "Key: Right"),
+        ("RightTrackpadClick", "MouseButton: Left"),
+        ("View", "SystemAction: ToggleTouchKeyboard"),
+    };
+
+    private static readonly (string CanonicalButton, string Action)[] DefaultLeftLayerBindings =
+    {
+        ("East", "Key: Backspace"),
+        ("South", "Key: Space"),
+    };
+
+    private static readonly Dictionary<string, string> ButtonAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["A"] = "South",
+        ["B"] = "East",
+        ["X"] = "West",
+        ["Y"] = "North",
+        ["L1"] = "LeftShoulder",
+        ["R1"] = "RightShoulder",
+        ["L2Click"] = "LeftTriggerClick",
+        ["R2Click"] = "RightTriggerClick",
     };
 
     private static readonly BindingOption[] BindingOptionList =
     {
-        new("鼠标左键", ActionBinding.Mouse(MouseButtonKind.Left)),
-        new("鼠标右键", ActionBinding.Mouse(MouseButtonKind.Right)),
-        new("鼠标中键", ActionBinding.Mouse(MouseButtonKind.Middle)),
-        new("Enter", ActionBinding.Key(VirtualKeyCode.Return)),
-        new("Esc", ActionBinding.Key(VirtualKeyCode.Escape)),
-        new("右 Ctrl", ActionBinding.Key(VirtualKeyCode.RightControl)),
-        new("方向键 上", ActionBinding.Key(VirtualKeyCode.Up)),
-        new("方向键 下", ActionBinding.Key(VirtualKeyCode.Down)),
-        new("方向键 左", ActionBinding.Key(VirtualKeyCode.Left)),
-        new("方向键 右", ActionBinding.Key(VirtualKeyCode.Right)),
-        new("Backspace（删除）", ActionBinding.Key(VirtualKeyCode.Backspace)),
-        new("Space（空格）", ActionBinding.Key(VirtualKeyCode.Space)),
-        new("Tab", ActionBinding.Key(VirtualKeyCode.Tab)),
-        new("音量+", ActionBinding.Key(VirtualKeyCode.VolumeUp)),
-        new("音量-", ActionBinding.Key(VirtualKeyCode.VolumeDown)),
-        new("播放暂停", ActionBinding.Key(VirtualKeyCode.MediaPlayPause)),
-        new("切换触摸键盘（SystemAction: ToggleTouchKeyboard）", ActionBinding.System(SystemActionType.ToggleTouchKeyboard)),
-        new("未绑定", ActionBinding.None),
+        new("鼠标左键", "MouseButton: Left"),
+        new("鼠标右键", "MouseButton: Right"),
+        new("鼠标中键", "MouseButton: Middle"),
+        new("Enter", "Key: Return"),
+        new("Esc", "Key: Escape"),
+        new("右 Ctrl", "Key: RightControl"),
+        new("方向键 上", "Key: Up"),
+        new("方向键 下", "Key: Down"),
+        new("方向键 左", "Key: Left"),
+        new("方向键 右", "Key: Right"),
+        new("Backspace（删除）", "Key: Backspace"),
+        new("Space（空格）", "Key: Space"),
+        new("Tab", "Key: Tab"),
+        new("音量+", "Key: VolumeUp"),
+        new("音量-", "Key: VolumeDown"),
+        new("播放暂停", "Key: MediaPlayPause"),
+        new("切换触摸键盘（SystemAction: ToggleTouchKeyboard）", "SystemAction: ToggleTouchKeyboard"),
+        new("未绑定", "None"),
     };
 
     private readonly DispatcherQueue _dispatcherQueue;
-    private readonly ConfigStore _configStore;
-    private readonly Sdl3ControllerBackend _backend;
-    private readonly CompositeInputInjector _injector;
-    private readonly DeskMouseEngine _engine;
+    private readonly DaemonProcessHost _daemonHost;
+    private readonly DaemonCliClient _cliClient;
+    private readonly SemaphoreSlim _configOpLock = new(1, 1);
     private readonly bool _isAdministrator;
     private readonly ObservableCollection<LogItem> _logItems = new();
     private readonly DispatcherTimer _saveTimer;
     private readonly DispatcherTimer _configPollTimer;
-    private readonly AudioHapticsManager _audioHapticsManager = new();
 
     private SlotEditor[] _slots = Array.Empty<SlotEditor>();
     private SlotEditor[] _leftLayerSlots = Array.Empty<SlotEditor>();
     private TrayIconManager? _tray;
-    private AppConfig _uiConfig = DefaultConfig.Create();
+    private string _configPath;
+    private DaemonAppConfig _uiConfig = DaemonAppConfig.CreateDefaultPlaceholder();
     private string? _configSignature;
-    private RuntimeStatus? _latestStatus;
-    private AudioHapticsStatus? _latestAudioHapticsStatus;
+    private DaemonRuntimeStatus? _latestStatus;
+    private DaemonAudioHapticsStatusResponse? _latestAudioHapticsStatus;
 
-    private RuntimeState? _lastLoggedState;
+    private DaemonRuntimeState? _lastLoggedState;
     private string _lastLoggedMessage = string.Empty;
     private string _lastLoggedController = string.Empty;
-    private InputBackendKind? _lastLoggedBackend;
+    private DaemonInputBackendKind? _lastLoggedBackend;
     private string? _lastLoggedFallbackReason;
 
     // 构造期间（InitializeComponent 会触发若干控件事件）先屏蔽事件，界面初始化完再放开。
     private bool _suppressConfigEvents = true;
-    private bool _sliderChangePending;
+    private bool _mouseSensitivityDirty;
+    private bool _mouseDeadzoneDirty;
+    private bool _scrollSensitivityDirty;
     private bool _exiting;
     private bool _coreCleanedUp;
     private bool _allCleanedUp;
     private bool _syncBusy;
     private bool _autoStartOperationInProgress;
-    private SteamTemplateMode _pendingSyncMode = SteamTemplateMode.Mapped;
+    private DaemonSteamTemplateMode _pendingSyncMode = DaemonSteamTemplateMode.Mapped;
     private bool? _steamLayoutIsBlank;
     private bool _blankLayoutCheckRunning;
     private bool _blankLayoutCheckQueued;
     private bool _audioHapticsBusy;
     private bool _audioHapticsRefreshRunning;
+    private int _pollTickCounter;
+
+    private bool _userPaused;
+    private bool _pausedByPowerSuspend;
+    private bool _manualYieldActive;
 
     public MainWindow()
     {
@@ -117,16 +136,16 @@ public sealed partial class MainWindow : Window
 
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _isAdministrator = CheckIsAdministrator();
-        _configStore = new ConfigStore();
-        _backend = new Sdl3ControllerBackend(AppContext.BaseDirectory);
-        _injector = new CompositeInputInjector();
-        _engine = new DeskMouseEngine(
-            _configStore,
-            _backend,
-            _injector,
-            new SteamWatcher(),
-            new RuntimeStatusStore());
-        _engine.StatusChanged += OnEngineStatusChanged;
+        _configPath = GetDefaultConfigPath();
+
+        _daemonHost = new DaemonProcessHost();
+        _cliClient = new DaemonCliClient(_daemonHost);
+
+        _daemonHost.ReadyReceived += OnDaemonReadyReceived;
+        _daemonHost.StatusReceived += OnDaemonStatusReceived;
+        _daemonHost.RadialEventReceived += OnDaemonRadialEventReceived;
+        _daemonHost.LogReceived += OnDaemonLogReceived;
+        _daemonHost.ProcessExited += OnDaemonProcessExited;
 
         InitializeWindowChrome();
 
@@ -137,84 +156,43 @@ public sealed partial class MainWindow : Window
         _configPollTimer.Tick += ConfigPollTimer_Tick;
 
         InitializeSlotEditors();
-
-        ConfigLoadResult loadResult;
-        try
-        {
-            loadResult = _configStore.LoadWithResult();
-        }
-        catch (Exception ex)
-        {
-            // 极端情况下（例如目录无写权限）也尽量把界面显示出来并说明原因。
-            loadResult = new ConfigLoadResult(DefaultConfig.Create(), loadedFromDisk: false, error: ex.Message);
-        }
-
-        _uiConfig = loadResult.Config.Clone();
-        _configSignature = TryGetConfigSignature();
         ApplyConfigToUi(_uiConfig);
 
-        // 计划任务状态查询完成前，开关先显示配置中的意图值（此时被禁用）。
         AutoStartSwitch.IsOn = _uiConfig.AutoStart;
         PermissionText.Text = _isAdministrator ? "管理员（可穿透 UIPI）" : "标准用户（可能受 UIPI 拦截）";
-        ConfigPathText.Text = _configStore.ConfigPath;
-        VersionText.Text = "WinUI 3 · v" + GetAppVersion();
+        DaemonPidText.Text = "守护核心：启动中…";
+        ConfigPathText.Text = _configPath;
+        VersionText.Text = "Rust 原生核心 · v" + GetAppVersion();
 
         _suppressConfigEvents = false;
 
-        AppendLog("应用已启动。");
-        AppendLog("配置已加载：" + _uiConfig.CountEffectiveBindings() + " 个有效绑定；" + _configStore.ConfigPath);
-        if (loadResult.RecoveredFromCorruptFile)
-        {
-            AppendLog("配置文件损坏，已备份并回退默认配置：" + (loadResult.BackupPath ?? "（未知备份路径）"));
-            ShowNotice(InfoBarSeverity.Warning, "配置文件已回退默认值",
-                "原配置无法解析，已备份到：" + (loadResult.BackupPath ?? "（未知）"));
-        }
-        else if (loadResult.CreatedDefaultFile)
-        {
-            AppendLog("首次启动：已写出默认配置 config.json。");
-        }
-        else if (loadResult.MigratedFromV1)
-        {
-            AppendLog("旧版 schemaVersion 1 配置已无损迁移为 v3：补齐右触摸板按压、View 与默认 LT 组合键（LT+B=删除、LT+A=空格）。");
-        }
-        else if (loadResult.MigratedFromV2)
-        {
-            AppendLog("旧版 schemaVersion 2 配置已无损迁移为 v3：已应用/保留 LT 组合键层配置。");
-        }
-        else if (!string.IsNullOrEmpty(loadResult.Error))
-        {
-            AppendLog("加载配置异常：" + loadResult.Error);
-        }
+        AppendLog("WinUI 3 薄界面壳已启动（v" + GetAppVersion() + "）。");
 
         try
         {
-            _engine.Start();
-            AppendLog("引擎已启动（PID " + Environment.ProcessId + "）。");
-            var snapshot = _engine.Snapshot;
-            _latestStatus = snapshot;
-            ApplyStatusUi(snapshot);
-            LogStatusTransition(snapshot);
+            _daemonHost.Start();
+            var pid = _daemonHost.CurrentPid;
+            if (pid is int p)
+            {
+                DaemonPidText.Text = $"守护核心 PID {p}（连接中…）";
+                AppendLog($"已拉起原生守护核心 desk-daemon.exe（PID {p}）。");
+            }
         }
         catch (Exception ex)
         {
-            AppendLog("引擎启动失败：" + ex.Message);
-            ShowNotice(InfoBarSeverity.Error, "引擎启动失败", ex.Message);
-            var failed = new RuntimeStatus
+            DaemonPidText.Text = "守护核心：启动失败";
+            AppendLog("启动原生守护核心失败：" + ex.Message);
+            ShowNotice(InfoBarSeverity.Error, "守护核心启动失败", ex.Message);
+            var failed = new DaemonRuntimeStatus
             {
-                Pid = Environment.ProcessId,
-                UpdatedAtUtc = DateTimeOffset.UtcNow,
-                State = RuntimeState.Error,
-                SteamState = SteamState.NoSteam,
+                Pid = 0,
+                State = DaemonRuntimeState.Error,
+                SteamState = DaemonSteamState.NoSteam,
                 ControllerName = string.Empty,
-                ForegroundElevated = false,
-                ConfigPath = _configStore.ConfigPath,
+                ConfigPath = _configPath,
                 BindingsCount = _uiConfig.CountEffectiveBindings(),
-                InputBackend = _injector.BackendKind,
-                InputBackendName = _injector.BackendName,
-                VirtualHidReady = _injector.VirtualHidReady,
-                VirtualHidVersion = _injector.VirtualHidVersion,
-                FallbackReason = _injector.FallbackReason,
-                LastMessage = "引擎启动失败：" + ex.Message,
+                InputBackend = DaemonInputBackendKind.Win32SendInput,
+                LastMessage = "启动 desk-daemon.exe 失败：" + ex.Message,
             };
             _latestStatus = failed;
             ApplyStatusUi(failed);
@@ -230,18 +208,18 @@ public sealed partial class MainWindow : Window
                 hwnd,
                 iconPath,
                 showRequested: () => _dispatcherQueue.TryEnqueue(ShowMainWindow),
-                togglePauseRequested: () => _dispatcherQueue.TryEnqueue(TogglePause),
-                toggleNaturalScrollRequested: () => _dispatcherQueue.TryEnqueue(ToggleNaturalScrollFromTray),
-                toggleTrackpadHapticsRequested: () => _dispatcherQueue.TryEnqueue(ToggleTrackpadHapticsFromTray),
+                togglePauseRequested: () => _dispatcherQueue.TryEnqueue(() => _ = TogglePauseAsync()),
+                toggleNaturalScrollRequested: () => _dispatcherQueue.TryEnqueue(() => _ = ToggleNaturalScrollFromTrayAsync()),
+                toggleTrackpadHapticsRequested: () => _dispatcherQueue.TryEnqueue(() => _ = ToggleTrackpadHapticsFromTrayAsync()),
                 syncRequested: () => _dispatcherQueue.TryEnqueue(() => _ = SyncFromTrayAsync()),
-                exitRequested: () => _dispatcherQueue.TryEnqueue(RequestExit),
-                isPaused: () => _engine.IsPaused,
+                exitRequested: () => _dispatcherQueue.TryEnqueue(() => _ = RequestExitAsync()),
+                isPaused: IsPausedForTray,
                 isNaturalScrollEnabled: () => _uiConfig.InvertVerticalScroll,
                 isTrackpadHapticsEnabled: () => _uiConfig.TrackpadHapticsEnabled,
                 toggleAudioHapticsRequested: () => _dispatcherQueue.TryEnqueue(() => _ = ToggleAudioHapticsFromTrayAsync()),
-                isAudioHapticsRunning: IsAudioHapticsRunningForTray,
-                powerSuspend: _engine.NotifyPowerSuspend,
-                powerResume: _engine.NotifyPowerResume,
+                isAudioHapticsRunning: () => _latestAudioHapticsStatus?.IsRunning ?? false,
+                powerSuspend: () => _dispatcherQueue.TryEnqueue(() => _ = HandlePowerSuspendAsync()),
+                powerResume: () => _dispatcherQueue.TryEnqueue(() => _ = HandlePowerResumeAsync()),
                 systemShutdownRequested: HandleSystemShutdown,
                 log: message => _dispatcherQueue.TryEnqueue(() => AppendLog("托盘：" + message)));
         }
@@ -272,9 +250,57 @@ public sealed partial class MainWindow : Window
             AppendLog("以 --minimized 启动：主窗口保持隐藏，仅驻留系统托盘。");
         }
 
-        _ = InitializeAutoStartStateAsync();
-        _ = RefreshBlankLayoutHintAsync();
-        _ = RefreshAudioHapticsStatusAsync();
+        _ = InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
+    {
+        try
+        {
+            await _configOpLock.WaitAsync();
+            try
+            {
+                var resolvedPath = await _cliClient.GetConfigPathAsync();
+                if (!_exiting && !string.IsNullOrWhiteSpace(resolvedPath))
+                {
+                    _configPath = resolvedPath;
+                    ConfigPathText.Text = _configPath;
+                }
+
+                var loaded = await _cliClient.GetConfigAsync();
+                if (_exiting)
+                {
+                    return;
+                }
+
+                _uiConfig = loaded;
+                _configSignature = TryGetConfigSignature();
+                ApplyConfigToUi(_uiConfig);
+                AppendLog("配置已通过 CLI 加载：" + _uiConfig.CountEffectiveBindings() + " 个有效绑定；" + _configPath);
+            }
+            finally
+            {
+                _configOpLock.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_exiting)
+            {
+                AppendLog("加载配置失败：" + ex.Message);
+                ShowNotice(InfoBarSeverity.Warning, "加载配置失败", ex.Message);
+            }
+        }
+
+        if (_exiting)
+        {
+            return;
+        }
+
+        await Task.WhenAll(
+            InitializeAutoStartStateAsync(),
+            RefreshBlankLayoutHintAsync(),
+            RefreshAudioHapticsStatusAsync());
     }
 
     // ------------------------------------------------------------------
@@ -307,12 +333,11 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            // Windows 11 的云母背景；不支持的旧系统或远程桌面会进入 catch。
             SystemBackdrop = new MicaBackdrop();
         }
         catch
         {
-            // 忽略。
+            // 不支持的旧系统或远程桌面会进入 catch。
         }
     }
 
@@ -426,8 +451,8 @@ public sealed partial class MainWindow : Window
         CleanupAll();
     }
 
-    /// <summary>托盘菜单「退出程序」：真正退出并释放全部按键与手柄句柄。</summary>
-    private void RequestExit()
+    /// <summary>托盘菜单「退出程序」：优雅通知守护进程释放全部按键与手柄后退出。</summary>
+    private async Task RequestExitAsync()
     {
         if (_exiting)
         {
@@ -437,11 +462,21 @@ public sealed partial class MainWindow : Window
         _exiting = true;
         try
         {
-            AppendLog("正在退出程序：释放全部按键与手柄…");
+            AppendLog("正在退出程序：通知守护核心释放全部按键与手柄…");
         }
         catch
         {
             // 忽略日志异常。
+        }
+
+        StopTimers();
+        try
+        {
+            await _daemonHost.ShutdownGracefullyAsync();
+        }
+        catch (Exception ex)
+        {
+            Program.WriteEarlyLog("优雅关闭守护进程失败：" + ex.Message);
         }
 
         CleanupAll();
@@ -465,7 +500,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>WM_ENDSESSION：在系统关机 / 注销时同步释放全部输入与手柄句柄。</summary>
+    /// <summary>WM_ENDSESSION：在系统关机 / 注销时同步关闭守护进程并释放全部输入与手柄句柄。</summary>
     private void HandleSystemShutdown()
     {
         if (_exiting)
@@ -476,17 +511,15 @@ public sealed partial class MainWindow : Window
         _exiting = true;
         try
         {
-            AppendLog("系统即将关机：立即释放全部按键与手柄。");
+            AppendLog("系统即将关机：立即通知守护核心释放全部按键与手柄。");
         }
         catch
         {
             // 忽略日志异常。
         }
 
-        // 关键清理必须同步完成：先停引擎（内部会 ResetAndRelease 全部按键并关闭手柄）。
         CleanupCore();
 
-        // 托盘子类与窗口退出放到下一轮消息里做，避免在窗口子类化回调里移除自己。
         _dispatcherQueue.TryEnqueue(() =>
         {
             CleanupAll();
@@ -501,15 +534,8 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void CleanupCore()
+    private void StopTimers()
     {
-        if (_coreCleanedUp)
-        {
-            return;
-        }
-
-        _coreCleanedUp = true;
-
         try
         {
             _saveTimer.Stop();
@@ -527,10 +553,25 @@ public sealed partial class MainWindow : Window
         {
             // 忽略。
         }
+    }
+
+    private void CleanupCore()
+    {
+        if (_coreCleanedUp)
+        {
+            return;
+        }
+
+        _coreCleanedUp = true;
+        StopTimers();
 
         try
         {
-            _engine.StatusChanged -= OnEngineStatusChanged;
+            _daemonHost.ReadyReceived -= OnDaemonReadyReceived;
+            _daemonHost.StatusReceived -= OnDaemonStatusReceived;
+            _daemonHost.RadialEventReceived -= OnDaemonRadialEventReceived;
+            _daemonHost.LogReceived -= OnDaemonLogReceived;
+            _daemonHost.ProcessExited -= OnDaemonProcessExited;
         }
         catch
         {
@@ -539,30 +580,11 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            // Dispose 内部 Stop 工作线程；工作线程 finally 会释放全部按键、手柄并删除状态文件。
-            _engine.Dispose();
+            _daemonHost.Dispose();
         }
         catch (Exception ex)
         {
-            Program.WriteEarlyLog("停止引擎失败：" + ex.Message);
-        }
-
-        try
-        {
-            _backend.Dispose();
-        }
-        catch
-        {
-            // 退出阶段尽力而为。
-        }
-
-        try
-        {
-            _injector.Dispose();
-        }
-        catch
-        {
-            // 退出阶段尽力而为。
+            Program.WriteEarlyLog("停止守护进程失败：" + ex.Message);
         }
     }
 
@@ -588,42 +610,76 @@ public sealed partial class MainWindow : Window
         _tray = null;
     }
 
+    private async Task HandlePowerSuspendAsync()
+    {
+        if (_exiting || _pausedByPowerSuspend)
+        {
+            return;
+        }
+
+        _pausedByPowerSuspend = true;
+        if (!IsPausedForTray())
+        {
+            await _daemonHost.SendPauseAsync();
+            AppendLog("系统休眠：已通知守护核心暂停注入并释放按键。");
+        }
+    }
+
+    private async Task HandlePowerResumeAsync()
+    {
+        if (_exiting)
+        {
+            return;
+        }
+
+        var wasSuspended = _pausedByPowerSuspend;
+        _pausedByPowerSuspend = false;
+
+        if (wasSuspended && !_userPaused)
+        {
+            await _daemonHost.SendResumeAsync();
+            AppendLog("系统唤醒：已恢复接管。");
+        }
+
+        await _daemonHost.SendReloadAsync();
+    }
+
     // ------------------------------------------------------------------
-    // 配置与界面（热重载双向感知）
+    // 配置与界面（CLI + 热重载双向感知）
     // ------------------------------------------------------------------
 
     private void InitializeSlotEditors()
     {
         _slots = new[]
         {
-            new SlotEditor(R1Combo, ControllerButton.RightShoulder, "R1 右肩键"),
-            new SlotEditor(L1Combo, ControllerButton.LeftShoulder, "L1 左肩键"),
-            new SlotEditor(ACombo, ControllerButton.South, "A 确认"),
-            new SlotEditor(BCombo, ControllerButton.East, "B 返回"),
-            new SlotEditor(XCombo, ControllerButton.West, "X 语音唤醒"),
-            new SlotEditor(YCombo, ControllerButton.North, "Y 鼠标中键"),
-            new SlotEditor(DPadUpCombo, ControllerButton.DPadUp, "十字键 上"),
-            new SlotEditor(DPadDownCombo, ControllerButton.DPadDown, "十字键 下"),
-            new SlotEditor(DPadLeftCombo, ControllerButton.DPadLeft, "十字键 左"),
-            new SlotEditor(DPadRightCombo, ControllerButton.DPadRight, "十字键 右"),
-            new SlotEditor(L4Combo, ControllerButton.L4, "L4 左背键上"),
-            new SlotEditor(L5Combo, ControllerButton.L5, "L5 左背键下"),
-            new SlotEditor(R4Combo, ControllerButton.R4, "R4 右背键上"),
-            new SlotEditor(R5Combo, ControllerButton.R5, "R5 右背键下"),
-            new SlotEditor(RightTrackpadClickCombo, ControllerButton.RightTrackpadClick, "右触控板按压"),
-            new SlotEditor(LeftTrackpadClickCombo, ControllerButton.LeftTrackpadClick, "左触控板按压"),
+            new SlotEditor(R1Combo, "RightShoulder", "R1 右肩键"),
+            new SlotEditor(L1Combo, "LeftShoulder", "L1 左肩键"),
+            new SlotEditor(ACombo, "South", "A 确认"),
+            new SlotEditor(BCombo, "East", "B 返回"),
+            new SlotEditor(XCombo, "West", "X 语音唤醒"),
+            new SlotEditor(YCombo, "North", "Y 鼠标中键"),
+            new SlotEditor(DPadUpCombo, "DPadUp", "十字键 上"),
+            new SlotEditor(DPadDownCombo, "DPadDown", "十字键 下"),
+            new SlotEditor(DPadLeftCombo, "DPadLeft", "十字键 左"),
+            new SlotEditor(DPadRightCombo, "DPadRight", "十字键 右"),
+            new SlotEditor(L4Combo, "L4", "L4 左背键上"),
+            new SlotEditor(L5Combo, "L5", "L5 左背键下"),
+            new SlotEditor(R4Combo, "R4", "R4 右背键上"),
+            new SlotEditor(R5Combo, "R5", "R5 右背键下"),
+            new SlotEditor(RightTrackpadClickCombo, "RightTrackpadClick", "右触控板按压"),
+            new SlotEditor(LeftTrackpadClickCombo, "LeftTrackpadClick", "左触控板按压"),
         };
 
         _leftLayerSlots = new[]
         {
-            new SlotEditor(LtACombo, ControllerButton.South, "LT + A"),
-            new SlotEditor(LtBCombo, ControllerButton.East, "LT + B"),
-            new SlotEditor(LtXCombo, ControllerButton.West, "LT + X"),
-            new SlotEditor(LtYCombo, ControllerButton.North, "LT + Y"),
-            new SlotEditor(LtDPadUpCombo, ControllerButton.DPadUp, "LT + 十字键 上"),
-            new SlotEditor(LtDPadDownCombo, ControllerButton.DPadDown, "LT + 十字键 下"),
-            new SlotEditor(LtDPadLeftCombo, ControllerButton.DPadLeft, "LT + 十字键 左"),
-            new SlotEditor(LtDPadRightCombo, ControllerButton.DPadRight, "LT + 十字键 右"),
+            new SlotEditor(LtACombo, "South", "LT + A"),
+            new SlotEditor(LtBCombo, "East", "LT + B"),
+            new SlotEditor(LtXCombo, "West", "LT + X"),
+            new SlotEditor(LtYCombo, "North", "LT + Y"),
+            new SlotEditor(LtDPadUpCombo, "DPadUp", "LT + 十字键 上"),
+            new SlotEditor(LtDPadDownCombo, "DPadDown", "LT + 十字键 下"),
+            new SlotEditor(LtDPadLeftCombo, "DPadLeft", "LT + 十字键 左"),
+            new SlotEditor(LtDPadRightCombo, "DPadRight", "LT + 十字键 右"),
         };
 
         InitializeComboOptions(_slots);
@@ -637,21 +693,22 @@ public sealed partial class MainWindow : Window
             slot.Combo.Items.Clear();
             foreach (var option in BindingOptionList)
             {
-                slot.Combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Binding });
+                slot.Combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Action });
             }
         }
     }
 
-    private static void PopulateBindingCombo(SlotEditor slot, ActionBinding current)
+    private static void PopulateBindingCombo(SlotEditor slot, string currentAction)
     {
+        var normalizedCurrent = NormalizeActionForMatch(currentAction);
         var combo = slot.Combo;
         combo.Items.Clear();
         var selectedIndex = -1;
         for (var i = 0; i < BindingOptionList.Length; i++)
         {
             var option = BindingOptionList[i];
-            combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Binding });
-            if (option.Binding == current)
+            combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Action });
+            if (string.Equals(NormalizeActionForMatch(option.Action), normalizedCurrent, StringComparison.OrdinalIgnoreCase))
             {
                 selectedIndex = i;
             }
@@ -660,72 +717,70 @@ public sealed partial class MainWindow : Window
         if (selectedIndex < 0)
         {
             // 外部 Agent 写入的内置列表之外的合法动作也要如实显示，绝不强行改成默认值。
-            combo.Items.Add(new ComboBoxItem { Content = "自定义：" + current, Tag = current });
+            combo.Items.Add(new ComboBoxItem { Content = "自定义：" + currentAction, Tag = currentAction });
             selectedIndex = combo.Items.Count - 1;
         }
 
         combo.SelectedIndex = selectedIndex;
     }
 
-    private static ActionBinding GetBindingFromMap(
-        IReadOnlyDictionary<string, ActionBinding>? bindings,
-        ControllerButton button)
+    private static string ResolveCanonicalButton(string key)
+    {
+        var trimmed = key.Trim();
+        return ButtonAliases.TryGetValue(trimmed, out var canonical) ? canonical : trimmed;
+    }
+
+    private static string GetBindingFromMap(
+        IReadOnlyDictionary<string, string>? bindings,
+        string canonicalButton)
     {
         if (bindings is null)
         {
-            return ActionBinding.None;
+            return "None";
         }
 
         foreach (var pair in bindings)
         {
-            if (ControllerButtonCatalog.TryParseName(pair.Key, out var candidate) && candidate == button)
+            if (string.Equals(ResolveCanonicalButton(pair.Key), canonicalButton, StringComparison.OrdinalIgnoreCase))
             {
-                return pair.Value;
+                return string.IsNullOrWhiteSpace(pair.Value) ? "None" : pair.Value.Trim();
             }
         }
 
-        return ActionBinding.None;
+        return "None";
     }
 
-    private static Dictionary<string, ActionBinding> WithUpdatedBinding(
-        IReadOnlyDictionary<string, ActionBinding>? bindings,
-        ControllerButton button,
-        ActionBinding binding)
+    private static string NormalizeActionForMatch(string? action)
     {
-        var next = new Dictionary<string, ActionBinding>(StringComparer.Ordinal);
-        if (bindings is not null)
+        if (DaemonAppConfig.IsNoneAction(action))
         {
-            foreach (var pair in bindings)
-            {
-                if (ControllerButtonCatalog.TryParseName(pair.Key, out var candidate) && candidate == button)
-                {
-                    // 兼容 R1 / RightShoulder 等别名：同一手柄按键只保留一条规范键名的绑定。
-                    continue;
-                }
-
-                next[pair.Key] = pair.Value;
-            }
+            return "None";
         }
 
-        if (!binding.IsNone)
+        var trimmed = action!.Trim();
+        var colon = trimmed.IndexOf(':');
+        if (colon > 0 && colon < trimmed.Length - 1)
         {
-            next[ControllerButtonCatalog.GetCanonicalName(button)] = binding;
+            var kind = trimmed[..colon].Trim();
+            var val = trimmed[(colon + 1)..].Trim();
+            return $"{kind}: {val}";
         }
 
-        return next;
+        return trimmed;
     }
 
-    private static string FormatBindingLabel(ActionBinding binding)
+    private static string FormatBindingLabel(string action)
     {
+        var normalized = NormalizeActionForMatch(action);
         foreach (var option in BindingOptionList)
         {
-            if (option.Binding == binding)
+            if (string.Equals(NormalizeActionForMatch(option.Action), normalized, StringComparison.OrdinalIgnoreCase))
             {
                 return option.Label;
             }
         }
 
-        return binding.IsNone ? "未绑定" : binding.ToString();
+        return DaemonAppConfig.IsNoneAction(action) ? "未绑定" : action;
     }
 
     private static SlotEditor? FindSlotByCombo(IEnumerable<SlotEditor> slots, ComboBox combo)
@@ -741,18 +796,23 @@ public sealed partial class MainWindow : Window
         return null;
     }
 
-    private void ApplyConfigToUi(AppConfig config)
+    private void ApplyConfigToUi(DaemonAppConfig config)
     {
-        // 保留之前的屏蔽状态：构造期间（初始为 true）调用后仍然保持屏蔽，直到所有控件初始化完毕。
         var previousSuppress = _suppressConfigEvents;
         _suppressConfigEvents = true;
         try
         {
-            _sliderChangePending = false;
+            _mouseSensitivityDirty = false;
+            _mouseDeadzoneDirty = false;
+            _scrollSensitivityDirty = false;
 
             MouseSensitivitySlider.Value = Math.Clamp(
                 config.MouseSensitivity, MouseSensitivitySlider.Minimum, MouseSensitivitySlider.Maximum);
             MouseSensitivityValueText.Text = FormatNumber(config.MouseSensitivity);
+
+            MouseDeadzoneSlider.Value = Math.Clamp(
+                config.MouseDeadzone, MouseDeadzoneSlider.Minimum, MouseDeadzoneSlider.Maximum);
+            MouseDeadzoneValueText.Text = FormatDeadzone(config.MouseDeadzone);
 
             ScrollSensitivitySlider.Value = Math.Clamp(
                 config.ScrollSensitivity, ScrollSensitivitySlider.Minimum, ScrollSensitivitySlider.Maximum);
@@ -764,32 +824,33 @@ public sealed partial class MainWindow : Window
             TrackpadHapticsSwitch.IsOn = config.TrackpadHapticsEnabled;
             TrackpadHapticsStrengthCombo.SelectedIndex = config.TrackpadHapticsStrength switch
             {
-                TrackpadHapticStrength.Low => 0,
-                TrackpadHapticStrength.High => 2,
+                DaemonTrackpadHapticStrength.Low => 0,
+                DaemonTrackpadHapticStrength.High => 2,
                 _ => 1,
             };
             TrackpadHapticsStrengthCombo.IsEnabled = config.TrackpadHapticsEnabled;
 
             SteamModeCombo.SelectedIndex = config.SteamCoexistenceMode switch
             {
-                SteamCoexistenceMode.OffOnlyInGame => 1,
-                SteamCoexistenceMode.Manual => 2,
+                DaemonSteamCoexistenceMode.OffOnlyInGame => 1,
+                DaemonSteamCoexistenceMode.Manual => 2,
                 _ => 0,
             };
+            UpdateManualYieldButtonVisibility();
 
             foreach (var slot in _slots)
             {
-                PopulateBindingCombo(slot, GetBindingFromMap(config.Bindings, slot.Button));
+                PopulateBindingCombo(slot, GetBindingFromMap(config.Bindings, slot.CanonicalButton));
             }
 
-            var leftLayer = config.LeftTriggerHold ?? new TriggerHoldLayerConfig();
+            var leftLayer = config.LeftTriggerHold ?? new DaemonTriggerHoldLayerConfig();
             LeftTriggerHoldSwitch.IsOn = leftLayer.Enabled;
             foreach (var slot in _leftLayerSlots)
             {
-                PopulateBindingCombo(slot, GetBindingFromMap(leftLayer.Bindings, slot.Button));
+                PopulateBindingCombo(slot, GetBindingFromMap(leftLayer.Bindings, slot.CanonicalButton));
             }
 
-            var audioHaptics = config.AudioHaptics ?? new AudioHapticsConfig();
+            var audioHaptics = config.AudioHaptics ?? new DaemonAudioHapticsConfig();
             if (AudioHapticsPathTextBox.FocusState == FocusState.Unfocused)
             {
                 AudioHapticsPathTextBox.Text = audioHaptics.ExecutablePath ?? string.Empty;
@@ -812,19 +873,24 @@ public sealed partial class MainWindow : Window
         LeftLayerBindingCountText.Text = "LT 层有效绑定 " + _uiConfig.CountEffectiveLeftTriggerBindings().ToString(CultureInfo.InvariantCulture) + " 个";
     }
 
+    private void UpdateManualYieldButtonVisibility()
+    {
+        var isManual = _uiConfig.SteamCoexistenceMode == DaemonSteamCoexistenceMode.Manual;
+        ManualYieldButton.Visibility = isManual ? Visibility.Visible : Visibility.Collapsed;
+        ManualYieldButton.Content = _manualYieldActive ? "结束礼让" : "手动礼让";
+    }
+
     private string? TryGetConfigSignature()
     {
         try
         {
-            if (!File.Exists(_configStore.ConfigPath))
+            if (string.IsNullOrWhiteSpace(_configPath) || !File.Exists(_configPath))
             {
                 return null;
             }
 
-            // 用内容哈希而不是时间戳判断变化：既能避免同一时刻两次保存的时钟精度问题，
-            // 也不会因为文件时间被外部工具 touch 而误判为外部修改。
-            var bytes = File.ReadAllBytes(_configStore.ConfigPath);
-            return Convert.ToHexString(SHA256.HashData(bytes));
+            var info = new FileInfo(_configPath);
+            return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
         }
         catch
         {
@@ -834,18 +900,26 @@ public sealed partial class MainWindow : Window
 
     private void ConfigPollTimer_Tick(object? sender, object e)
     {
-        RefreshFromExternalConfigIfChanged();
-        if (!_exiting && AppWindow.IsVisible)
+        if (_exiting)
+        {
+            return;
+        }
+
+        _ = RefreshFromExternalConfigIfChangedAsync();
+
+        _pollTickCounter++;
+        // 窗口可见时每次刷新音频转震动状态；最小化到托盘时每 3 次（约 4.5s）刷新一次以保持托盘菜单勾选准确。
+        if (AppWindow.IsVisible || _pollTickCounter % 3 == 0)
         {
             _ = RefreshAudioHapticsStatusAsync();
         }
     }
 
     /// <summary>
-    /// 外部 Agent / CLI 改写 config.json 后：从磁盘重读并刷新界面（滑块、键位、共存策略），
-    /// 同时请求引擎热重载。刷新过程中用 _suppressConfigEvents 屏蔽控件事件，绝不把旧界面值写回磁盘。
+    /// 外部 Agent / CLI 改写 config.json 后：通过 CLI 重新读取配置并刷新界面，
+    /// 同时通知守护核心热重载。刷新过程中用 _suppressConfigEvents 屏蔽控件事件，绝不覆盖外部修改。
     /// </summary>
-    private void RefreshFromExternalConfigIfChanged()
+    private async Task RefreshFromExternalConfigIfChangedAsync()
     {
         if (_exiting)
         {
@@ -858,48 +932,47 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _saveTimer.Stop();
+        if (!await _configOpLock.WaitAsync(0))
+        {
+            // 正在执行内部配置写入，稍后再检。
+            return;
+        }
+
         try
         {
-            var result = _configStore.LoadWithResult();
-            _uiConfig = result.Config.Clone();
-            // autoStart 以计划任务实际状态为准（开关显示的是真实注册状态）。
+            var latestSig = TryGetConfigSignature();
+            if (string.Equals(latestSig ?? string.Empty, _configSignature ?? string.Empty, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _saveTimer.Stop();
+            var loaded = await _cliClient.GetConfigAsync();
+            if (_exiting)
+            {
+                return;
+            }
+
+            _uiConfig = loaded;
             _uiConfig.AutoStart = AutoStartSwitch.IsOn;
             _configSignature = TryGetConfigSignature();
             ApplyConfigToUi(_uiConfig);
+            await _daemonHost.SendReloadAsync();
+
+            AppendLog("检测到外部配置修改，界面已刷新并热重载守护核心。");
             _ = RefreshBlankLayoutHintAsync();
             _ = RefreshAudioHapticsStatusAsync();
-            if (_engine.IsRunning)
-            {
-                _engine.ReloadConfig();
-            }
-
-            if (result.RecoveredFromCorruptFile)
-            {
-                AppendLog("检测到外部修改的配置损坏，已备份并回退默认配置：" + (result.BackupPath ?? "（未知备份路径）"));
-                ShowNotice(InfoBarSeverity.Warning, "外部配置损坏，已回退默认值",
-                    "原配置已备份到：" + (result.BackupPath ?? "（未知）"));
-            }
-            else if (result.CreatedDefaultFile)
-            {
-                AppendLog("检测到配置文件缺失，已重新生成默认配置并热重载。");
-            }
-            else if (result.MigratedFromV1)
-            {
-                AppendLog("检测到旧版 schemaVersion 1 配置：已无损迁移为 v3 并补齐右触摸板按压、View 与默认 LT 组合键。");
-            }
-            else if (result.MigratedFromV2)
-            {
-                AppendLog("检测到旧版 schemaVersion 2 配置：已无损迁移为 v3 并刷新 LT 组合键层配置。");
-            }
-            else
-            {
-                AppendLog("检测到外部配置修改，界面已刷新并热重载引擎。");
-            }
         }
         catch (Exception ex)
         {
-            AppendLog("读取外部配置失败（稍后重试）：" + ex.Message);
+            if (!_exiting)
+            {
+                AppendLog("读取外部配置失败（稍后重试）：" + ex.Message);
+            }
+        }
+        finally
+        {
+            _configOpLock.Release();
         }
     }
 
@@ -909,52 +982,79 @@ public sealed partial class MainWindow : Window
         _saveTimer.Start();
     }
 
-    private void SaveDebounceTimer_Tick(object? sender, object e)
+    private async void SaveDebounceTimer_Tick(object? sender, object e)
     {
         _saveTimer.Stop();
-        if (_suppressConfigEvents || !_sliderChangePending)
+        if (_suppressConfigEvents || (!_mouseSensitivityDirty && !_mouseDeadzoneDirty && !_scrollSensitivityDirty))
         {
             return;
         }
 
-        SaveUiConfigWith(
-            _ => { },
-            "灵敏度参数已保存并热重载（鼠标灵敏度 "
-            + FormatNumber(MouseSensitivitySlider.Value)
-            + "，滚轮灵敏度 "
-            + FormatNumber(ScrollSensitivitySlider.Value)
-            + "）。");
+        var changes = new List<(string Key, string Value)>();
+        if (_mouseSensitivityDirty)
+        {
+            changes.Add(("mouseSensitivity", FormatNumber(MouseSensitivitySlider.Value)));
+        }
+
+        if (_mouseDeadzoneDirty)
+        {
+            changes.Add(("mouseDeadzone", FormatDeadzone(MouseDeadzoneSlider.Value)));
+        }
+
+        if (_scrollSensitivityDirty)
+        {
+            changes.Add(("scrollSensitivity", FormatNumber(ScrollSensitivitySlider.Value)));
+        }
+
+        _mouseSensitivityDirty = false;
+        _mouseDeadzoneDirty = false;
+        _scrollSensitivityDirty = false;
+
+        await SaveConfigFieldsAsync(
+            changes,
+            $"灵敏度与死区参数已保存并热重载（鼠标灵敏度 {FormatNumber(MouseSensitivitySlider.Value)}，死区 {FormatDeadzone(MouseDeadzoneSlider.Value)}，滚轮灵敏度 {FormatNumber(ScrollSensitivitySlider.Value)}）。");
     }
 
-    /// <summary>
-    /// 以当前界面状态克隆配置、应用变更、原子保存并请求引擎热重载。
-    /// 保存失败时回滚界面为磁盘中的 _uiConfig，避免显示与磁盘不一致。
-    /// </summary>
-    private bool SaveUiConfigWith(Action<AppConfig> mutate, string logMessage, bool reloadEngine = true)
+    private async Task<bool> SaveConfigFieldsAsync(
+        IReadOnlyList<(string Key, string Value)> changes,
+        string successLogMessage,
+        bool notifyReload = true)
     {
-        // 保存前先确认磁盘上的 config.json 还是界面看到的那一份；
-        // 若外部 Agent 刚刚改过，则放弃本次界面改动、载入外部配置，绝不覆盖外部修改。
-        var diskSignature = TryGetConfigSignature();
-        if (!string.Equals(diskSignature ?? string.Empty, _configSignature ?? string.Empty, StringComparison.Ordinal))
+        if (_exiting || changes.Count == 0)
         {
-            AppendLog("检测到配置文件已被外部修改，已放弃本次界面改动并载入磁盘上的新配置。");
-            RefreshFromExternalConfigIfChanged();
             return false;
         }
 
-        var next = _uiConfig.Clone();
-        if (_sliderChangePending)
-        {
-            next.MouseSensitivity = MouseSensitivitySlider.Value;
-            next.ScrollSensitivity = ScrollSensitivitySlider.Value;
-        }
-
-        mutate(next);
-
-        _saveTimer.Stop();
+        await _configOpLock.WaitAsync();
         try
         {
-            _configStore.Save(next);
+            if (await AbortIfExternalConfigChangedLockedAsync())
+            {
+                return false;
+            }
+
+            DaemonConfigMutationResponse? lastResp = null;
+            for (var i = 0; i < changes.Count; i++)
+            {
+                var (key, value) = changes[i];
+                var reloadThisStep = notifyReload && i == changes.Count - 1;
+                lastResp = await _cliClient.SetConfigAsync(key, value, notifyReload: reloadThisStep);
+            }
+
+            if (lastResp?.Config is not null)
+            {
+                _uiConfig = lastResp.Config;
+                if (!string.IsNullOrWhiteSpace(lastResp.ConfigPath))
+                {
+                    _configPath = lastResp.ConfigPath;
+                    ConfigPathText.Text = _configPath;
+                }
+            }
+
+            _configSignature = TryGetConfigSignature();
+            UpdateBindingCountText();
+            AppendLog(successLogMessage);
+            return true;
         }
         catch (Exception ex)
         {
@@ -963,25 +1063,78 @@ public sealed partial class MainWindow : Window
             ApplyConfigToUi(_uiConfig);
             return false;
         }
-
-        _uiConfig = next;
-        _sliderChangePending = false;
-        _configSignature = TryGetConfigSignature();
-
-        if (reloadEngine && _engine.IsRunning)
+        finally
         {
-            try
-            {
-                _engine.ReloadConfig();
-            }
-            catch (Exception ex)
-            {
-                AppendLog("请求引擎热重载失败：" + ex.Message);
-            }
+            _configOpLock.Release();
+        }
+    }
+
+    private async Task<bool> SaveButtonBindingAsync(
+        string button,
+        string action,
+        string? layer,
+        string successLogMessage)
+    {
+        if (_exiting)
+        {
+            return false;
         }
 
-        UpdateBindingCountText();
-        AppendLog(logMessage);
+        await _configOpLock.WaitAsync();
+        try
+        {
+            if (await AbortIfExternalConfigChangedLockedAsync())
+            {
+                return false;
+            }
+
+            var resp = await _cliClient.BindButtonAsync(button, action, layer, notifyReload: true);
+            if (resp.Config is not null)
+            {
+                _uiConfig = resp.Config;
+            }
+
+            _configSignature = TryGetConfigSignature();
+            UpdateBindingCountText();
+            AppendLog(successLogMessage);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppendLog("保存按键绑定失败：" + ex.Message);
+            ShowNotice(InfoBarSeverity.Error, "保存按键绑定失败", ex.Message);
+            ApplyConfigToUi(_uiConfig);
+            return false;
+        }
+        finally
+        {
+            _configOpLock.Release();
+        }
+    }
+
+    private async Task<bool> AbortIfExternalConfigChangedLockedAsync()
+    {
+        var diskSignature = TryGetConfigSignature();
+        if (string.Equals(diskSignature ?? string.Empty, _configSignature ?? string.Empty, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        AppendLog("检测到配置文件已被外部修改，已放弃本次界面改动并载入磁盘上的新配置。");
+        try
+        {
+            var loaded = await _cliClient.GetConfigAsync();
+            _uiConfig = loaded;
+            _uiConfig.AutoStart = AutoStartSwitch.IsOn;
+            _configSignature = TryGetConfigSignature();
+            ApplyConfigToUi(_uiConfig);
+            await _daemonHost.SendReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            AppendLog("载入外部配置失败：" + ex.Message);
+        }
+
         return true;
     }
 
@@ -993,7 +1146,19 @@ public sealed partial class MainWindow : Window
         }
 
         MouseSensitivityValueText.Text = FormatNumber(e.NewValue);
-        _sliderChangePending = true;
+        _mouseSensitivityDirty = true;
+        ScheduleDebouncedSave();
+    }
+
+    private void MouseDeadzoneSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressConfigEvents)
+        {
+            return;
+        }
+
+        MouseDeadzoneValueText.Text = FormatDeadzone(e.NewValue);
+        _mouseDeadzoneDirty = true;
         ScheduleDebouncedSave();
     }
 
@@ -1005,11 +1170,11 @@ public sealed partial class MainWindow : Window
         }
 
         ScrollSensitivityValueText.Text = FormatNumber(e.NewValue);
-        _sliderChangePending = true;
+        _scrollSensitivityDirty = true;
         ScheduleDebouncedSave();
     }
 
-    private void InvertCheckBox_Changed(object sender, RoutedEventArgs e)
+    private async void InvertCheckBox_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressConfigEvents)
         {
@@ -1018,26 +1183,26 @@ public sealed partial class MainWindow : Window
 
         var vertical = InvertVerticalCheckBox.IsChecked == true;
         var horizontal = InvertHorizontalCheckBox.IsChecked == true;
-        SaveUiConfigWith(
-            config =>
+        await SaveConfigFieldsAsync(
+            new[]
             {
-                config.InvertVerticalScroll = vertical;
-                config.InvertHorizontalScroll = horizontal;
+                ("invertVerticalScroll", vertical ? "true" : "false"),
+                ("invertHorizontalScroll", horizontal ? "true" : "false"),
             },
             "滚轮反转设置已保存并热重载。");
     }
 
-    private static string FormatHapticStrength(TrackpadHapticStrength strength)
+    private static string FormatHapticStrength(DaemonTrackpadHapticStrength strength)
     {
         return strength switch
         {
-            TrackpadHapticStrength.Low => "轻柔",
-            TrackpadHapticStrength.High => "明显",
+            DaemonTrackpadHapticStrength.Low => "轻柔",
+            DaemonTrackpadHapticStrength.High => "明显",
             _ => "适中",
         };
     }
 
-    private void TrackpadHapticsSwitch_Toggled(object sender, RoutedEventArgs e)
+    private async void TrackpadHapticsSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressConfigEvents)
         {
@@ -1050,8 +1215,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var saved = SaveUiConfigWith(
-            config => config.TrackpadHapticsEnabled = enabled,
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("trackpadHapticsEnabled", enabled ? "true" : "false") },
             enabled ? "触控板震动反馈已开启并热重载。" : "触控板震动反馈已关闭并热重载。");
         if (saved)
         {
@@ -1063,7 +1228,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void TrackpadHapticsStrengthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void TrackpadHapticsStrengthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressConfigEvents)
         {
@@ -1072,22 +1237,22 @@ public sealed partial class MainWindow : Window
 
         var strength = TrackpadHapticsStrengthCombo.SelectedIndex switch
         {
-            0 => TrackpadHapticStrength.Low,
-            2 => TrackpadHapticStrength.High,
-            _ => TrackpadHapticStrength.Medium,
+            0 => DaemonTrackpadHapticStrength.Low,
+            2 => DaemonTrackpadHapticStrength.High,
+            _ => DaemonTrackpadHapticStrength.Medium,
         };
         if (strength == _uiConfig.TrackpadHapticsStrength)
         {
             return;
         }
 
-        SaveUiConfigWith(
-            config => config.TrackpadHapticsStrength = strength,
+        await SaveConfigFieldsAsync(
+            new[] { ("trackpadHapticsStrength", strength.ToString()) },
             "触控板震动强度已切换为：" + FormatHapticStrength(strength) + "，已保存并热重载。");
     }
 
     /// <summary>托盘菜单「左触控板自然滚动（反转垂直）」：一键切换 InvertVerticalScroll 并保存 + 热重载。</summary>
-    private void ToggleNaturalScrollFromTray()
+    private async Task ToggleNaturalScrollFromTrayAsync()
     {
         if (_exiting)
         {
@@ -1095,8 +1260,8 @@ public sealed partial class MainWindow : Window
         }
 
         var enabled = !_uiConfig.InvertVerticalScroll;
-        var saved = SaveUiConfigWith(
-            config => config.InvertVerticalScroll = enabled,
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("invertVerticalScroll", enabled ? "true" : "false") },
             enabled
                 ? "托盘：已开启左触控板自然滚动（反转垂直滚轮），已保存并热重载。"
                 : "托盘：已关闭左触控板自然滚动（恢复默认垂直滚轮方向），已保存并热重载。");
@@ -1107,7 +1272,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>托盘菜单「触控板震动反馈」：一键开关 TrackpadHapticsEnabled 并保存 + 热重载。</summary>
-    private void ToggleTrackpadHapticsFromTray()
+    private async Task ToggleTrackpadHapticsFromTrayAsync()
     {
         if (_exiting)
         {
@@ -1115,8 +1280,8 @@ public sealed partial class MainWindow : Window
         }
 
         var enabled = !_uiConfig.TrackpadHapticsEnabled;
-        var saved = SaveUiConfigWith(
-            config => config.TrackpadHapticsEnabled = enabled,
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("trackpadHapticsEnabled", enabled ? "true" : "false") },
             enabled
                 ? "托盘：已开启触控板震动反馈，已保存并热重载。"
                 : "托盘：已关闭触控板震动反馈，已保存并热重载。");
@@ -1126,7 +1291,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SteamModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void SteamModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressConfigEvents)
         {
@@ -1135,9 +1300,9 @@ public sealed partial class MainWindow : Window
 
         var mode = SteamModeCombo.SelectedIndex switch
         {
-            1 => SteamCoexistenceMode.OffOnlyInGame,
-            2 => SteamCoexistenceMode.Manual,
-            _ => SteamCoexistenceMode.OffWhileSteam,
+            1 => DaemonSteamCoexistenceMode.OffOnlyInGame,
+            2 => DaemonSteamCoexistenceMode.Manual,
+            _ => DaemonSteamCoexistenceMode.OffWhileSteam,
         };
 
         if (mode == _uiConfig.SteamCoexistenceMode)
@@ -1145,41 +1310,48 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var saved = SaveUiConfigWith(
-            config => config.SteamCoexistenceMode = mode,
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("steamCoexistenceMode", mode.ToString()) },
             mode switch
             {
-                SteamCoexistenceMode.Manual => "Steam 共存策略已切换为：仅手动切换。",
-                SteamCoexistenceMode.OffOnlyInGame => "Steam 共存策略已切换为：仅游戏时礼让（推荐配 Steam 桌面清零）。",
+                DaemonSteamCoexistenceMode.Manual => "Steam 共存策略已切换为：仅手动切换。",
+                DaemonSteamCoexistenceMode.OffOnlyInGame => "Steam 共存策略已切换为：仅游戏时礼让（推荐配 Steam 桌面清零）。",
                 _ => "Steam 共存策略已切换为：打开 Steam 时自动礼让。",
             });
         if (saved)
         {
+            if (mode != DaemonSteamCoexistenceMode.Manual && _manualYieldActive)
+            {
+                _manualYieldActive = false;
+                await _daemonHost.SendYieldAsync(false);
+            }
+
+            UpdateManualYieldButtonVisibility();
             UpdateBlankLayoutHintBar();
-            if (mode == SteamCoexistenceMode.OffOnlyInGame)
+            if (mode == DaemonSteamCoexistenceMode.OffOnlyInGame)
             {
                 _ = RefreshBlankLayoutHintAsync();
             }
         }
     }
 
-    private void BindingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void BindingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is ComboBox combo)
         {
-            HandleSlotComboSelectionChanged(combo, isLeftTriggerLayer: false);
+            await HandleSlotComboSelectionChangedAsync(combo, isLeftTriggerLayer: false);
         }
     }
 
-    private void LeftLayerBindingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void LeftLayerBindingCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is ComboBox combo)
         {
-            HandleSlotComboSelectionChanged(combo, isLeftTriggerLayer: true);
+            await HandleSlotComboSelectionChangedAsync(combo, isLeftTriggerLayer: true);
         }
     }
 
-    private void HandleSlotComboSelectionChanged(ComboBox combo, bool isLeftTriggerLayer)
+    private async Task HandleSlotComboSelectionChangedAsync(ComboBox combo, bool isLeftTriggerLayer)
     {
         if (_suppressConfigEvents)
         {
@@ -1187,7 +1359,7 @@ public sealed partial class MainWindow : Window
         }
 
         var slot = FindSlotByCombo(isLeftTriggerLayer ? _leftLayerSlots : _slots, combo);
-        if (slot is null || combo.SelectedItem is not ComboBoxItem item || item.Tag is not ActionBinding selected)
+        if (slot is null || combo.SelectedItem is not ComboBoxItem item || item.Tag is not string selectedAction)
         {
             return;
         }
@@ -1195,30 +1367,24 @@ public sealed partial class MainWindow : Window
         var currentMap = isLeftTriggerLayer
             ? _uiConfig.LeftTriggerHold?.Bindings
             : _uiConfig.Bindings;
-        if (GetBindingFromMap(currentMap, slot.Button) == selected)
+        var currentAction = GetBindingFromMap(currentMap, slot.CanonicalButton);
+        if (string.Equals(
+                NormalizeActionForMatch(currentAction),
+                NormalizeActionForMatch(selectedAction),
+                StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
         var logPrefix = isLeftTriggerLayer ? "LT 组合键已更新：" : "键位已更新：";
-        var saved = SaveUiConfigWith(
-            config =>
-            {
-                if (isLeftTriggerLayer)
-                {
-                    config.LeftTriggerHold ??= new TriggerHoldLayerConfig();
-                    config.LeftTriggerHold.Bindings = WithUpdatedBinding(config.LeftTriggerHold.Bindings, slot.Button, selected);
-                }
-                else
-                {
-                    config.Bindings = WithUpdatedBinding(config.Bindings, slot.Button, selected);
-                }
-            },
-            logPrefix + slot.Label + " → " + FormatBindingLabel(selected) + "，已热重载。");
+        var saved = await SaveButtonBindingAsync(
+            slot.CanonicalButton,
+            selectedAction,
+            isLeftTriggerLayer ? "leftTrigger" : null,
+            logPrefix + slot.Label + " → " + FormatBindingLabel(selectedAction) + "，已热重载。");
 
         if (saved)
         {
-            // 在 ComboBox 自己的 SelectionChanged 回调里重建 Items 有重入风险，排到下一轮消息再刷新。
             _dispatcherQueue.TryEnqueue(() =>
             {
                 if (!_exiting)
@@ -1229,7 +1395,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void LeftTriggerHoldSwitch_Toggled(object sender, RoutedEventArgs e)
+    private async void LeftTriggerHoldSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_suppressConfigEvents)
         {
@@ -1242,12 +1408,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var saved = SaveUiConfigWith(
-            config =>
-            {
-                config.LeftTriggerHold ??= new TriggerHoldLayerConfig();
-                config.LeftTriggerHold.Enabled = enabled;
-            },
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("leftTriggerHold.enabled", enabled ? "true" : "false") },
             enabled ? "左扳机（LT）组合键层已开启并热重载。" : "左扳机（LT）组合键层已关闭并热重载。");
         if (!saved)
         {
@@ -1255,41 +1417,124 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ResetLeftLayerButton_Click(object sender, RoutedEventArgs e)
+    private async void ResetLeftLayerButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressConfigEvents)
+        if (_suppressConfigEvents || _exiting)
         {
             return;
         }
 
-        var saved = SaveUiConfigWith(
-            config => config.LeftTriggerHold = DefaultConfig.CreateLeftTriggerHold(),
-            "已恢复默认 LT 组合键（开启 LT 层，LT+B=Backspace、LT+A=Space）并热重载。");
-
-        if (saved)
+        await _configOpLock.WaitAsync();
+        try
         {
+            if (await AbortIfExternalConfigChangedLockedAsync())
+            {
+                return;
+            }
+
+            if (_uiConfig.LeftTriggerHold?.Enabled != true)
+            {
+                await _cliClient.SetConfigAsync("leftTriggerHold.enabled", "true", notifyReload: false);
+            }
+
+            var currentBindings = _uiConfig.LeftTriggerHold?.Bindings ?? new Dictionary<string, string>();
+            var defaultSet = new HashSet<string>(
+                DefaultLeftLayerBindings.Select(x => x.CanonicalButton),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var pair in currentBindings)
+            {
+                var canonical = ResolveCanonicalButton(pair.Key);
+                if (!defaultSet.Contains(canonical) && !DaemonAppConfig.IsNoneAction(pair.Value))
+                {
+                    await _cliClient.BindButtonAsync(canonical, "None", layer: "leftTrigger", notifyReload: false);
+                }
+            }
+
+            foreach (var (button, action) in DefaultLeftLayerBindings)
+            {
+                var current = GetBindingFromMap(currentBindings, button);
+                if (!string.Equals(NormalizeActionForMatch(current), action, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _cliClient.BindButtonAsync(button, action, layer: "leftTrigger", notifyReload: false);
+                }
+            }
+
+            _uiConfig = await _cliClient.GetConfigAsync();
+            _configSignature = TryGetConfigSignature();
+            await _daemonHost.SendReloadAsync();
             ApplyConfigToUi(_uiConfig);
+            AppendLog("已恢复默认 LT 组合键（开启 LT 层，LT+B=Backspace、LT+A=Space）并热重载。");
+        }
+        catch (Exception ex)
+        {
+            AppendLog("恢复默认 LT 组合键失败：" + ex.Message);
+            ShowNotice(InfoBarSeverity.Error, "恢复默认 LT 组合键失败", ex.Message);
+            ApplyConfigToUi(_uiConfig);
+        }
+        finally
+        {
+            _configOpLock.Release();
         }
     }
 
-    private void ResetBindingsButton_Click(object sender, RoutedEventArgs e)
+    private async void ResetBindingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressConfigEvents)
+        if (_suppressConfigEvents || _exiting)
         {
             return;
         }
 
-        var saved = SaveUiConfigWith(
-            config => config.Bindings = DefaultConfig.CreateBindings(),
-            "已恢复默认的 12 个键位（含右触摸板按压与 View 触摸键盘）并热重载。");
-
-        if (saved)
+        await _configOpLock.WaitAsync();
+        try
         {
+            if (await AbortIfExternalConfigChangedLockedAsync())
+            {
+                return;
+            }
+
+            var currentBindings = _uiConfig.Bindings ?? new Dictionary<string, string>();
+            var defaultSet = new HashSet<string>(
+                DefaultBaseBindings.Select(x => x.CanonicalButton),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var pair in currentBindings)
+            {
+                var canonical = ResolveCanonicalButton(pair.Key);
+                if (!defaultSet.Contains(canonical) && !DaemonAppConfig.IsNoneAction(pair.Value))
+                {
+                    await _cliClient.BindButtonAsync(canonical, "None", layer: null, notifyReload: false);
+                }
+            }
+
+            foreach (var (button, action) in DefaultBaseBindings)
+            {
+                var current = GetBindingFromMap(currentBindings, button);
+                if (!string.Equals(NormalizeActionForMatch(current), action, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _cliClient.BindButtonAsync(button, action, layer: null, notifyReload: false);
+                }
+            }
+
+            _uiConfig = await _cliClient.GetConfigAsync();
+            _configSignature = TryGetConfigSignature();
+            await _daemonHost.SendReloadAsync();
             ApplyConfigToUi(_uiConfig);
+            AppendLog("已恢复默认的 12 个键位（含右触摸板按压与 View 触摸键盘）并热重载。");
+        }
+        catch (Exception ex)
+        {
+            AppendLog("恢复默认键位失败：" + ex.Message);
+            ShowNotice(InfoBarSeverity.Error, "恢复默认键位失败", ex.Message);
+            ApplyConfigToUi(_uiConfig);
+        }
+        finally
+        {
+            _configOpLock.Release();
         }
     }
 
-    private void ReloadButton_Click(object sender, RoutedEventArgs e)
+    private async void ReloadButton_Click(object sender, RoutedEventArgs e)
     {
         if (_exiting)
         {
@@ -1297,48 +1542,98 @@ public sealed partial class MainWindow : Window
         }
 
         _saveTimer.Stop();
+        await _configOpLock.WaitAsync();
         try
         {
-            var result = _configStore.LoadWithResult();
-            _uiConfig = result.Config.Clone();
+            var loaded = await _cliClient.GetConfigAsync();
+            if (_exiting)
+            {
+                return;
+            }
+
+            _uiConfig = loaded;
             _uiConfig.AutoStart = AutoStartSwitch.IsOn;
             _configSignature = TryGetConfigSignature();
             ApplyConfigToUi(_uiConfig);
-            if (_engine.IsRunning)
-            {
-                _engine.ReloadConfig();
-            }
+            await _daemonHost.SendReloadAsync();
 
-            if (result.RecoveredFromCorruptFile)
-            {
-                AppendLog("配置损坏，已备份并回退默认配置：" + (result.BackupPath ?? "（未知备份路径）"));
-                ShowNotice(InfoBarSeverity.Warning, "配置已回退默认值",
-                    "原配置无法解析，已备份到：" + (result.BackupPath ?? "（未知）"));
-            }
-            else
-            {
-                AppendLog("已从磁盘重新加载配置并请求引擎热重载。");
-                ShowNotice(InfoBarSeverity.Success, "配置已重载", _configStore.ConfigPath);
-            }
+            AppendLog("已通过 CLI 重新加载配置并通知守护核心热重载。");
+            ShowNotice(InfoBarSeverity.Success, "配置已重载", _configPath);
         }
         catch (Exception ex)
         {
             AppendLog("重新加载配置失败：" + ex.Message);
             ShowNotice(InfoBarSeverity.Error, "重新加载配置失败", ex.Message);
         }
+        finally
+        {
+            _configOpLock.Release();
+        }
     }
 
     // ------------------------------------------------------------------
-    // 引擎状态、暂停与日志
+    // 守护核心事件、暂停、手动礼让与日志
     // ------------------------------------------------------------------
 
-    private void OnEngineStatusChanged(RuntimeStatus status)
+    private void OnDaemonReadyReceived(int pid, string version)
     {
-        // 引擎在工作线程触发 StatusChanged；一律用 DispatcherQueue.TryEnqueue 切回 UI 线程再改界面。
-        _dispatcherQueue.TryEnqueue(() => HandleEngineStatusOnUiThread(status));
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            DaemonPidText.Text = pid > 0
+                ? $"守护核心 PID {pid} · v{(string.IsNullOrWhiteSpace(version) ? "2.0.0" : version)}"
+                : "守护核心已就绪";
+            AppendLog($"原生守护核心已就绪（PID {pid}，v{version}）。");
+        });
     }
 
-    private void HandleEngineStatusOnUiThread(RuntimeStatus status)
+    private void OnDaemonStatusReceived(DaemonRuntimeStatus status)
+    {
+        _dispatcherQueue.TryEnqueue(() => HandleDaemonStatusOnUiThread(status));
+    }
+
+    private void OnDaemonRadialEventReceived(DaemonRadialEvent radialEvent)
+    {
+        // 保留轮盘事件订阅通道，避免在 30 行运行日志中刷屏。
+    }
+
+    private void OnDaemonLogReceived(string level, string message)
+    {
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_exiting || string.IsNullOrWhiteSpace(message))
+            {
+                return;
+            }
+
+            var prefix = level.ToLowerInvariant() switch
+            {
+                "error" => "[核心错误] ",
+                "warn" => "[核心警告] ",
+                _ => string.Empty,
+            };
+            AppendLog(prefix + message);
+        });
+    }
+
+    private void OnDaemonProcessExited(int exitCode)
+    {
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            DaemonPidText.Text = $"守护核心已退出（代码 {exitCode}）";
+        });
+    }
+
+    private void HandleDaemonStatusOnUiThread(DaemonRuntimeStatus status)
     {
         if (_exiting)
         {
@@ -1346,34 +1641,39 @@ public sealed partial class MainWindow : Window
         }
 
         _latestStatus = status;
+        if (status.Pid > 0)
+        {
+            DaemonPidText.Text = $"守护核心 PID {status.Pid}";
+        }
+
         ApplyStatusUi(status);
         LogStatusTransition(status);
-        RefreshFromExternalConfigIfChanged();
+        _ = RefreshFromExternalConfigIfChangedAsync();
     }
 
-    private void ApplyStatusUi(RuntimeStatus status)
+    private void ApplyStatusUi(DaemonRuntimeStatus status)
     {
         string badge;
         Color badgeColor;
         switch (status.State)
         {
-            case RuntimeState.Active:
+            case DaemonRuntimeState.Active:
                 badge = "运行中";
                 badgeColor = Color.FromArgb(255, 22, 163, 74);
                 break;
-            case RuntimeState.YieldedToSteam:
+            case DaemonRuntimeState.YieldedToSteam:
                 badge = "已礼让 Steam";
                 badgeColor = Color.FromArgb(255, 217, 119, 6);
                 break;
-            case RuntimeState.Paused:
+            case DaemonRuntimeState.Paused:
                 badge = "已暂停";
                 badgeColor = Color.FromArgb(255, 100, 116, 139);
                 break;
-            case RuntimeState.NoController:
+            case DaemonRuntimeState.NoController:
                 badge = "未连接手柄";
                 badgeColor = Color.FromArgb(255, 37, 99, 235);
                 break;
-            case RuntimeState.Error:
+            case DaemonRuntimeState.Error:
                 badge = "错误";
                 badgeColor = Color.FromArgb(255, 220, 38, 38);
                 break;
@@ -1389,29 +1689,29 @@ public sealed partial class MainWindow : Window
         var message = status.LastMessage?.Trim() ?? string.Empty;
         StatusDetailText.Text = status.State switch
         {
-            RuntimeState.Active => message.Length > 0
+            DaemonRuntimeState.Active => message.Length > 0
                 ? message
                 : "手柄已连接，正在把手柄输入映射为鼠标与键盘。",
-            RuntimeState.YieldedToSteam => message.Length > 0
+            DaemonRuntimeState.YieldedToSteam => message.Length > 0
                 ? message
                 : "检测到 Steam 运行，已释放全部按键并让出控制权。",
-            RuntimeState.Paused => message.Length > 0
+            DaemonRuntimeState.Paused => message.Length > 0
                 ? message
                 : "已暂停接管，按键与手柄均已释放。",
-            RuntimeState.NoController => message.Length > 0
+            DaemonRuntimeState.NoController => message.Length > 0
                 ? message
                 : "未检测到已连接的 Steam Controller，等待手柄接入。",
-            RuntimeState.Error => message.Length > 0 ? message : "引擎运行出错。",
+            DaemonRuntimeState.Error => message.Length > 0 ? message : "引擎运行出错。",
             _ => message,
         };
 
         ControllerText.Text = status.State switch
         {
-            RuntimeState.Active => string.IsNullOrWhiteSpace(status.ControllerName)
+            DaemonRuntimeState.Active => string.IsNullOrWhiteSpace(status.ControllerName)
                 ? "未知手柄"
                 : status.ControllerName,
-            RuntimeState.YieldedToSteam or RuntimeState.Paused => "已释放",
-            RuntimeState.Error => string.IsNullOrWhiteSpace(status.ControllerName)
+            DaemonRuntimeState.YieldedToSteam or DaemonRuntimeState.Paused => "已释放",
+            DaemonRuntimeState.Error => string.IsNullOrWhiteSpace(status.ControllerName)
                 ? "读取失败"
                 : status.ControllerName,
             _ => "未连接",
@@ -1419,25 +1719,20 @@ public sealed partial class MainWindow : Window
 
         SteamText.Text = status.SteamState switch
         {
-            SteamState.NoSteam => "未运行",
-            SteamState.SteamIdle => "已运行（桌面）",
-            SteamState.InGame => "正在游戏中",
+            DaemonSteamState.NoSteam => "未运行",
+            DaemonSteamState.SteamIdle => "已运行（桌面）",
+            DaemonSteamState.InGame => "正在游戏中",
             _ => "未知",
         };
 
-        if (status.InputBackend == InputBackendKind.VhfVirtualHid)
+        if (status.InputBackend == DaemonInputBackendKind.VhfVirtualHid)
         {
-            InputBackendText.Text = "VHF 虚拟 HID（穿透豆包 & UAC）";
-            if (!string.IsNullOrWhiteSpace(status.VirtualHidVersion))
-            {
-                InputBackendDetailText.Text = $"驱动 v{status.VirtualHidVersion} 已就绪";
-                InputBackendDetailText.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                InputBackendDetailText.Text = string.Empty;
-                InputBackendDetailText.Visibility = Visibility.Collapsed;
-            }
+            var verTag = string.IsNullOrWhiteSpace(status.VirtualHidVersion)
+                ? string.Empty
+                : $" (v{status.VirtualHidVersion})";
+            InputBackendText.Text = "VHF 虚拟 HID" + verTag;
+            InputBackendDetailText.Text = "驱动已就绪（穿透豆包 & UAC）";
+            InputBackendDetailText.Visibility = Visibility.Visible;
         }
         else
         {
@@ -1458,20 +1753,20 @@ public sealed partial class MainWindow : Window
         _tray?.SetTooltip(BuildTrayTooltip(status.State));
     }
 
-    private static string BuildTrayTooltip(RuntimeState state)
+    private static string BuildTrayTooltip(DaemonRuntimeState state)
     {
         return state switch
         {
-            RuntimeState.Active => "Steam Controller 桌面鼠 · 运行中",
-            RuntimeState.YieldedToSteam => "Steam Controller 桌面鼠 · 已礼让 Steam",
-            RuntimeState.Paused => "Steam Controller 桌面鼠 · 已暂停",
-            RuntimeState.NoController => "Steam Controller 桌面鼠 · 未连接手柄",
-            RuntimeState.Error => "Steam Controller 桌面鼠 · 错误",
+            DaemonRuntimeState.Active => "Steam Controller 桌面鼠 · 运行中",
+            DaemonRuntimeState.YieldedToSteam => "Steam Controller 桌面鼠 · 已礼让 Steam",
+            DaemonRuntimeState.Paused => "Steam Controller 桌面鼠 · 已暂停",
+            DaemonRuntimeState.NoController => "Steam Controller 桌面鼠 · 未连接手柄",
+            DaemonRuntimeState.Error => "Steam Controller 桌面鼠 · 错误",
             _ => "Steam Controller 桌面鼠",
         };
     }
 
-    private void LogStatusTransition(RuntimeStatus status)
+    private void LogStatusTransition(DaemonRuntimeStatus status)
     {
         var state = status.State;
         var message = status.LastMessage?.Trim() ?? string.Empty;
@@ -1481,21 +1776,21 @@ public sealed partial class MainWindow : Window
         {
             var line = state switch
             {
-                RuntimeState.Active => _lastLoggedState == RuntimeState.Paused
+                DaemonRuntimeState.Active => _lastLoggedState == DaemonRuntimeState.Paused
                     ? "已恢复接管：" + DisplayController(controller) + "。"
-                    : _lastLoggedState == RuntimeState.YieldedToSteam
-                        ? "Steam 已退出，已恢复接管：" + DisplayController(controller) + "。"
+                    : _lastLoggedState == DaemonRuntimeState.YieldedToSteam
+                        ? "已恢复接管：" + DisplayController(controller) + "。"
                         : "手柄已连接并开始接管：" + DisplayController(controller) + "。",
-                RuntimeState.YieldedToSteam => "检测到 Steam 运行，已礼让 Steam（已释放全部按键与手柄）。",
-                RuntimeState.Paused => message.Length == 0 || message == "已暂停"
+                DaemonRuntimeState.YieldedToSteam => "已礼让 Steam（已释放全部按键与手柄）。",
+                DaemonRuntimeState.Paused => message.Length == 0 || message == "已暂停"
                     ? "已暂停接管，已释放全部按键与手柄。"
                     : message.StartsWith("系统休眠", StringComparison.Ordinal)
                         ? "系统休眠：已暂停注入并释放全部按键与手柄。"
                         : "已暂停接管：" + message,
-                RuntimeState.NoController => _lastLoggedState == RuntimeState.Active
+                DaemonRuntimeState.NoController => _lastLoggedState == DaemonRuntimeState.Active
                     ? "手柄已断开或未连接，已释放全部按键。"
                     : "未检测到已连接的 Steam Controller，等待手柄接入。",
-                RuntimeState.Error => "引擎错误：" + (message.Length == 0 ? "未知错误" : message),
+                DaemonRuntimeState.Error => "引擎错误：" + (message.Length == 0 ? "未知错误" : message),
                 _ => message,
             };
 
@@ -1504,7 +1799,7 @@ public sealed partial class MainWindow : Window
                 AppendLog(line);
             }
         }
-        else if (state == RuntimeState.Active
+        else if (state == DaemonRuntimeState.Active
                  && controller.Length > 0
                  && !string.Equals(controller, _lastLoggedController, StringComparison.Ordinal))
         {
@@ -1523,7 +1818,7 @@ public sealed partial class MainWindow : Window
         if (_lastLoggedBackend != status.InputBackend
             || !string.Equals(_lastLoggedFallbackReason, status.FallbackReason, StringComparison.Ordinal))
         {
-            if (status.InputBackend == InputBackendKind.VhfVirtualHid)
+            if (status.InputBackend == DaemonInputBackendKind.VhfVirtualHid)
             {
                 var ver = string.IsNullOrWhiteSpace(status.VirtualHidVersion)
                     ? string.Empty
@@ -1548,36 +1843,58 @@ public sealed partial class MainWindow : Window
         return string.IsNullOrWhiteSpace(controller) ? "未知手柄" : controller;
     }
 
-    private void PauseToggleButton_Click(object sender, RoutedEventArgs e)
+    private async void PauseToggleButton_Click(object sender, RoutedEventArgs e)
     {
-        TogglePause();
+        await TogglePauseAsync();
     }
 
-    private void TogglePause()
+    private async Task TogglePauseAsync()
     {
         if (_exiting)
         {
             return;
         }
 
-        if (_engine.IsPaused)
+        if (IsPausedForTray())
         {
-            _engine.Resume();
+            _userPaused = false;
+            _pausedByPowerSuspend = false;
+            await _daemonHost.SendResumeAsync();
             AppendLog("已请求恢复接管。");
         }
         else
         {
-            _engine.Pause();
+            _userPaused = true;
+            await _daemonHost.SendPauseAsync();
             AppendLog("已请求暂停接管：正在释放全部按键与手柄。");
         }
 
         UpdatePauseButtonText();
     }
 
+    private async void ManualYieldButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_exiting)
+        {
+            return;
+        }
+
+        _manualYieldActive = !_manualYieldActive;
+        await _daemonHost.SendYieldAsync(_manualYieldActive);
+        UpdateManualYieldButtonVisibility();
+        AppendLog(_manualYieldActive
+            ? "手动礼让已开启：已释放全部按键并让出控制权。"
+            : "手动礼让已结束：正在收回手柄控制权。");
+    }
+
+    private bool IsPausedForTray()
+    {
+        return _userPaused || _latestStatus?.State == DaemonRuntimeState.Paused;
+    }
+
     private void UpdatePauseButtonText()
     {
-        var paused = _engine.IsPaused || _latestStatus?.State == RuntimeState.Paused;
-        PauseToggleButton.Content = paused ? "恢复接管" : "暂停接管";
+        PauseToggleButton.Content = IsPausedForTray() ? "恢复接管" : "暂停接管";
     }
 
     private void AppendLog(string message)
@@ -1610,7 +1927,7 @@ public sealed partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------
-    // 开机自启（计划任务）
+    // 开机自启（通过 desk-daemon.exe autostart --json）
     // ------------------------------------------------------------------
 
     private async Task InitializeAutoStartStateAsync()
@@ -1620,7 +1937,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var exePath = GetExecutablePath();
-            enabled = await Task.Run(() => new ScheduledTaskAutoStart(exePath).IsEnabled());
+            var status = await _cliClient.GetAutoStartStatusAsync(exePath);
+            enabled = status.Enabled;
         }
         catch (Exception ex)
         {
@@ -1632,16 +1950,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _suppressConfigEvents = true;
-        try
-        {
-            AutoStartSwitch.IsOn = enabled;
-        }
-        finally
-        {
-            _suppressConfigEvents = false;
-        }
-
+        SetAutoStartSwitchSilently(enabled);
         AutoStartSwitch.IsEnabled = true;
 
         if (error is not null)
@@ -1650,7 +1959,6 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // 以计划任务真实状态为准；同步内存中的标志，之后任意保存都会写出真实状态。
         var previousIntent = _uiConfig.AutoStart;
         _uiConfig.AutoStart = enabled;
         if (enabled != previousIntent)
@@ -1673,87 +1981,41 @@ public sealed partial class MainWindow : Window
         AutoStartSwitch.IsEnabled = false;
         try
         {
-            AutoStartOperationResult result;
+            DaemonAutoStartStatusResponse resp;
             try
             {
                 var exePath = GetExecutablePath();
-                result = await Task.Run(() => ApplyScheduledTaskAutoStart(exePath, wanted));
+                resp = await _cliClient.SetAutoStartAsync(wanted, exePath);
             }
             catch (Exception ex)
             {
                 AppendLog((wanted ? "启用" : "关闭") + "开机静默自启失败：" + ex.Message);
-                ShowNotice(InfoBarSeverity.Error, "开机自启设置失败",
-                    ex.Message + "\n请确认当前以管理员身份运行。");
+                ShowNotice(InfoBarSeverity.Error, "开机自启设置失败", ex.Message);
                 SetAutoStartSwitchSilently(!wanted);
                 return;
             }
 
-            if (result.LegacyCleanupError is not null)
-            {
-                AppendLog("清理旧版 HKCU\\Run 自启项失败：" + result.LegacyCleanupError);
-            }
+            var log = string.IsNullOrWhiteSpace(resp.Message)
+                ? (wanted
+                    ? "已启用开机静默自启（计划任务 HighestAvailable + --minimized）。"
+                    : "已关闭开机静默自启：已移除计划任务。")
+                : resp.Message!;
 
-            string log;
-            if (wanted)
-            {
-                log = result.LegacyCleaned
-                    ? "已启用开机静默自启（计划任务 HighestAvailable + --minimized），并清理旧版 HKCU\\Run 自启项。"
-                    : "已启用开机静默自启（计划任务 HighestAvailable + --minimized）。";
-            }
-            else
-            {
-                log = result.LegacyCleaned
-                    ? "已关闭开机静默自启：已移除计划任务并清理旧版 HKCU\\Run 自启项。"
-                    : "已关闭开机静默自启：已移除计划任务。";
-            }
-
-            var saved = SaveUiConfigWith(config => config.AutoStart = wanted, log, reloadEngine: false);
+            await SaveConfigFieldsAsync(
+                new[] { ("autoStart", wanted ? "true" : "false") },
+                log,
+                notifyReload: false);
             SetAutoStartSwitchSilently(wanted);
-            if (saved)
-            {
-                ShowNotice(
-                    InfoBarSeverity.Success,
-                    "开机自启已更新",
-                    wanted ? "已注册计划任务，下次登录将静默驻留系统托盘。" : "已移除计划任务，下次登录不再自动启动。");
-            }
+            ShowNotice(
+                InfoBarSeverity.Success,
+                "开机自启已更新",
+                wanted ? "已注册计划任务，下次登录将静默驻留系统托盘。" : "已移除计划任务，下次登录不再自动启动。");
         }
         finally
         {
             _autoStartOperationInProgress = false;
             AutoStartSwitch.IsEnabled = true;
         }
-    }
-
-    private static AutoStartOperationResult ApplyScheduledTaskAutoStart(string exePath, bool enabled)
-    {
-        var task = new ScheduledTaskAutoStart(exePath);
-        if (enabled)
-        {
-            task.Enable();
-        }
-        else
-        {
-            task.Disable();
-        }
-
-        // 开启时同时清理旧版 HKCU\Run，避免计划任务与注册表自启重复拉起；关闭时也顺手清掉。
-        var legacyCleaned = false;
-        string? legacyError = null;
-        try
-        {
-            var legacy = new AutoStartManager(exePath);
-            if (legacy.CurrentValue is not null)
-            {
-                legacy.Disable();
-                legacyCleaned = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            legacyError = ex.Message;
-        }
-
-        return new AutoStartOperationResult(legacyCleaned, legacyError);
     }
 
     private void SetAutoStartSwitchSilently(bool value)
@@ -1781,7 +2043,7 @@ public sealed partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------
-    // Steam 模板同步与 Agent 接入
+    // Steam 模板同步与 Agent 接入（通过 desk-daemon.exe sync-steam --json）
     // ------------------------------------------------------------------
 
     private async void InspectSteamButton_Click(object sender, RoutedEventArgs e)
@@ -1795,12 +2057,18 @@ public sealed partial class MainWindow : Window
         UpdateSyncUiBusyState();
         try
         {
-            // 只读巡检走后台线程，避免解析多个 VDF 时卡住界面。
-            var report = await Task.Run(() => SteamVdfSyncService.InspectCurrentDesktopLayouts());
+            var resp = await _cliClient.InspectSteamAsync();
             if (_exiting)
             {
                 return;
             }
+
+            var report = resp.Inspection ?? new DaemonSteamLayoutReport
+            {
+                SteamDirectory = resp.SteamDirectory ?? resp.SteamDir,
+                SteamDirectoryExists = resp.SteamDirectoryExists,
+                Warnings = resp.Warnings,
+            };
 
             HideSyncConfirm();
             ShowSteamResult(FormatInspectionReport(report));
@@ -1834,52 +2102,26 @@ public sealed partial class MainWindow : Window
 
     private async void SyncSteamButton_Click(object sender, RoutedEventArgs e)
     {
-        await PreviewSteamSyncAsync(SteamTemplateMode.Mapped);
+        await PreviewSteamSyncAsync(DaemonSteamTemplateMode.Mapped);
     }
 
     private async void SyncBlankSteamButton_Click(object sender, RoutedEventArgs e)
     {
-        await PreviewSteamSyncAsync(SteamTemplateMode.BlankPassthrough);
+        await PreviewSteamSyncAsync(DaemonSteamTemplateMode.BlankPassthrough);
     }
 
-    /// <summary>
-    /// 生成 Steam 模板预览（不写盘）：mapped 需要当前 10 个槽位都可精确映射；
-    /// blank 全清零布局不依赖键位，只需要真实的 desktop_neptune.vdf 基线。
-    /// </summary>
-    private async Task PreviewSteamSyncAsync(SteamTemplateMode templateMode)
+    private async Task PreviewSteamSyncAsync(DaemonSteamTemplateMode templateMode)
     {
         if (_syncBusy || _exiting)
         {
             return;
         }
 
-        SteamSyncProfile profile;
-        if (templateMode == SteamTemplateMode.Mapped)
-        {
-            if (!TryBuildSteamProfile(out var built, out var error))
-            {
-                HideSyncConfirm();
-                ShowSteamResult("【无法同步，尚未写入】\n" + error);
-                AppendLog("Steam 模板同步未开始：当前配置存在无法映射到 Steam 的键位。");
-                ShowNotice(InfoBarSeverity.Warning, "当前配置无法同步到 Steam", FirstLine(error));
-                return;
-            }
-
-            profile = built;
-        }
-        else
-        {
-            profile = SteamSyncProfile.CreateDefault();
-            profile.TemplateTitle = SteamSyncProfile.BlankTemplateTitle;
-        }
-
         _syncBusy = true;
         UpdateSyncUiBusyState();
         try
         {
-            // 先 dry-run：只生成文本、返回差异摘要与目标路径，不创建目录、不写任何文件。
-            var result = await Task.Run(() =>
-                SteamVdfSyncService.SyncTemplateToSteam(profile, dryRun: true, mode: templateMode));
+            var result = await _cliClient.PreviewSteamSyncAsync(templateMode);
             if (_exiting)
             {
                 return;
@@ -1887,10 +2129,10 @@ public sealed partial class MainWindow : Window
 
             _pendingSyncMode = templateMode;
             ShowSteamResult(FormatSyncResult(result, written: false), showConfirm: true);
-            SyncConfirmHint.Text = templateMode == SteamTemplateMode.BlankPassthrough
+            SyncConfirmHint.Text = templateMode == DaemonSteamTemplateMode.BlankPassthrough
                 ? "清零布局预览完成，尚未写入。确认后写入 controller_triton_desk_mouse_blank.vdf。"
                 : SteamSyncPreviewHint;
-            AppendLog(templateMode == SteamTemplateMode.BlankPassthrough
+            AppendLog(templateMode == DaemonSteamTemplateMode.BlankPassthrough
                 ? "已生成 Steam 清零布局预览（尚未写入）。"
                 : "已生成 Steam 模板同步预览（尚未写入）。");
         }
@@ -1934,7 +2176,6 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // 托盘菜单的「同步配置到 Steam 模板」直接写入，并顺手把主窗口带到前台查看结果。
         ShowMainWindow();
         if (_syncBusy)
         {
@@ -1942,37 +2183,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        await WriteSteamTemplateAsync(SteamTemplateMode.Mapped);
+        await WriteSteamTemplateAsync(DaemonSteamTemplateMode.Mapped);
     }
 
-    private async Task WriteSteamTemplateAsync(SteamTemplateMode templateMode)
+    private async Task WriteSteamTemplateAsync(DaemonSteamTemplateMode templateMode)
     {
-        SteamSyncProfile profile;
-        if (templateMode == SteamTemplateMode.Mapped)
-        {
-            if (!TryBuildSteamProfile(out var built, out var error))
-            {
-                HideSyncConfirm();
-                ShowSteamResult("【无法同步，尚未写入】\n" + error);
-                AppendLog("Steam 模板同步未开始：当前配置存在无法映射到 Steam 的键位。");
-                ShowNotice(InfoBarSeverity.Warning, "当前配置无法同步到 Steam", FirstLine(error));
-                return;
-            }
-
-            profile = built;
-        }
-        else
-        {
-            profile = SteamSyncProfile.CreateDefault();
-            profile.TemplateTitle = SteamSyncProfile.BlankTemplateTitle;
-        }
-
         _syncBusy = true;
         UpdateSyncUiBusyState();
         try
         {
-            var result = await Task.Run(() =>
-                SteamVdfSyncService.SyncTemplateToSteam(profile, dryRun: false, mode: templateMode));
+            var result = await _cliClient.ApplySteamSyncAsync(templateMode);
             if (_exiting)
             {
                 return;
@@ -2025,17 +2245,13 @@ public sealed partial class MainWindow : Window
         SyncConfirmPanel.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// 仅当共存策略是 OffOnlyInGame 且已检测到当前 Steam 桌面布局“不是清零布局”时，
-    /// 才显示醒目中文提示条（未安装 Steam / 检测失败时保持隐藏，不误报）。
-    /// </summary>
     private void UpdateBlankLayoutHintBar()
     {
-        BlankLayoutHintBar.IsOpen = _uiConfig.SteamCoexistenceMode == SteamCoexistenceMode.OffOnlyInGame
+        BlankLayoutHintBar.IsOpen = _uiConfig.SteamCoexistenceMode == DaemonSteamCoexistenceMode.OffOnlyInGame
                                     && _steamLayoutIsBlank == false;
     }
 
-    private static bool? TryReadBlankLayoutState(SteamDesktopLayoutReport report)
+    private static bool? TryReadBlankLayoutState(DaemonSteamLayoutReport report)
     {
         if (!report.SteamDirectoryExists || string.IsNullOrEmpty(report.EffectiveLayoutPath))
         {
@@ -2045,10 +2261,6 @@ public sealed partial class MainWindow : Window
         return report.EffectiveLayoutIsBlank;
     }
 
-    /// <summary>
-    /// 后台只读巡检当前 Steam 桌面布局是否为清零布局；供 OffOnlyInGame 的提示条使用。
-    /// 绝不阻塞 UI 线程，失败只记日志。
-    /// </summary>
     private async Task RefreshBlankLayoutHintAsync()
     {
         if (_exiting)
@@ -2056,7 +2268,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_uiConfig.SteamCoexistenceMode != SteamCoexistenceMode.OffOnlyInGame)
+        if (_uiConfig.SteamCoexistenceMode != DaemonSteamCoexistenceMode.OffOnlyInGame)
         {
             _steamLayoutIsBlank = null;
             UpdateBlankLayoutHintBar();
@@ -2072,14 +2284,17 @@ public sealed partial class MainWindow : Window
         _blankLayoutCheckRunning = true;
         try
         {
-            var report = await Task.Run(() => SteamVdfSyncService.InspectCurrentDesktopLayouts());
+            var resp = await _cliClient.InspectSteamAsync();
             if (_exiting)
             {
                 return;
             }
 
-            _steamLayoutIsBlank = TryReadBlankLayoutState(report);
-            UpdateBlankLayoutHintBar();
+            if (resp.Inspection is not null)
+            {
+                _steamLayoutIsBlank = TryReadBlankLayoutState(resp.Inspection);
+                UpdateBlankLayoutHintBar();
+            }
         }
         catch (Exception ex)
         {
@@ -2099,92 +2314,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 把当前配置的 10 个 Steam 模板槽位转成 SteamSyncProfile；若存在「未绑定」或
-    /// Steam 无法 1:1 精确映射的动作，返回逐项中文原因，绝不猜测写入。
-    /// </summary>
-    private bool TryBuildSteamProfile(
-        [NotNullWhen(true)] out SteamSyncProfile? profile, out string error)
-    {
-        profile = null;
-        error = string.Empty;
-
-        var bindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var problems = new List<string>();
-
-        foreach (var (input, button) in SteamSyncSlots)
-        {
-            var slot = FindSlotByButton(button);
-            if (slot is null)
-            {
-                continue;
-            }
-
-            var binding = GetBindingFromMap(_uiConfig.Bindings, button);
-            if (binding.IsNone)
-            {
-                problems.Add("• " + slot.Label + "（" + input + "）当前为「未绑定」");
-                continue;
-            }
-
-            var action = ToSteamAction(binding);
-            if (!SteamKeyTokenMap.TryMapAction(action, out _))
-            {
-                var note = SteamKeyTokenMap.TryDescribe(action, out var mapping)
-                    ? mapping.Note
-                    : "Steam 没有可精确映射的键名 token";
-                problems.Add("• " + slot.Label + "（" + input + "）→「" + FormatBindingLabel(binding) + "」：" + note);
-                continue;
-            }
-
-            bindings[input] = action;
-        }
-
-        if (problems.Count > 0)
-        {
-            error = "以下槽位无法写入 Steam 模板：\n"
-                    + string.Join("\n", problems)
-                    + "\n\nSteam 模板只接受 10 个主要槽位，且每个动作都必须能精确映射为 Steam 的按键 token。"
-                    + "\n请先改成默认键位或其它受支持的动作（鼠标左/右/中键、Enter、Esc、右 Ctrl、方向键、Backspace、Space、Tab、音量±），再重试。";
-            return false;
-        }
-
-        var built = SteamSyncProfile.CreateDefault();
-        built.Bindings = bindings;
-        profile = built;
-        return true;
-    }
-
-    private SlotEditor? FindSlotByButton(ControllerButton button)
-    {
-        foreach (var slot in _slots)
-        {
-            if (slot.Button == button)
-            {
-                return slot;
-            }
-        }
-
-        return null;
-    }
-
-    private static string ToSteamAction(ActionBinding binding)
-    {
-        if (binding.IsNone)
-        {
-            return "None";
-        }
-
-        return binding.Kind switch
-        {
-            ActionKind.MouseButton => "MouseButton:" + binding.Value,
-            ActionKind.Key => "Key:" + binding.Value,
-            ActionKind.SystemAction => "SystemAction:" + binding.Value,
-            _ => "None",
-        };
-    }
-
-    private static string FormatInspectionReport(SteamDesktopLayoutReport report)
+    private static string FormatInspectionReport(DaemonSteamLayoutReport report)
     {
         var sb = new StringBuilder();
         sb.AppendLine("【Steam 布局检查 · 只读，不修改任何文件】");
@@ -2245,11 +2375,12 @@ public sealed partial class MainWindow : Window
         return sb.ToString().TrimEnd();
     }
 
-    private static string FormatSyncResult(SteamSyncResult result, bool written)
+    private static string FormatSyncResult(DaemonSteamSyncResultResponse result, bool written)
     {
+        var isBlank = string.Equals(result.TemplateMode, "BlankPassthrough", StringComparison.OrdinalIgnoreCase);
         var sb = new StringBuilder();
         sb.AppendLine(written ? "【Steam 模板 · 已写入并校验】" : "【Steam 模板 · 同步预览（尚未写入）】");
-        sb.AppendLine("模板模式：" + (result.TemplateMode == SteamTemplateMode.BlankPassthrough
+        sb.AppendLine("模板模式：" + (isBlank
             ? "blank（全清零透传布局，配仅游戏时礼让 OffOnlyInGame）"
             : "mapped（同步布局，配开 Steam 即礼让 OffWhileSteam）"));
         sb.AppendLine("结果路径：" + result.TargetPath);
@@ -2297,17 +2428,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static string FirstLine(string text)
-    {
-        var index = text.IndexOf('\n');
-        return (index >= 0 ? text.Substring(0, index) : text).Trim();
-    }
-
     private void OpenConfigDirectoryButton_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            var directory = Path.GetDirectoryName(_configStore.ConfigPath);
+            var directory = Path.GetDirectoryName(_configPath);
             if (string.IsNullOrEmpty(directory))
             {
                 return;
@@ -2328,23 +2453,8 @@ public sealed partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------
-    // 音频转震动驱动联动
+    // 音频转震动驱动联动（通过 desk-daemon.exe audio-haptics --json）
     // ------------------------------------------------------------------
-
-    private bool IsAudioHapticsRunningForTray()
-    {
-        try
-        {
-            var audioConfig = (_uiConfig.AudioHaptics ?? new AudioHapticsConfig()).Clone();
-            var status = _audioHapticsManager.GetStatus(audioConfig);
-            _latestAudioHapticsStatus = status;
-            return status.IsRunning;
-        }
-        catch
-        {
-            return _latestAudioHapticsStatus?.IsRunning ?? false;
-        }
-    }
 
     private async Task RefreshAudioHapticsStatusAsync(bool logResult = false)
     {
@@ -2356,8 +2466,7 @@ public sealed partial class MainWindow : Window
         _audioHapticsRefreshRunning = true;
         try
         {
-            var audioConfig = (_uiConfig.AudioHaptics ?? new AudioHapticsConfig()).Clone();
-            var status = await Task.Run(() => _audioHapticsManager.GetStatus(audioConfig));
+            var status = await _cliClient.GetAudioHapticsStatusAsync();
             if (_exiting)
             {
                 return;
@@ -2383,7 +2492,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ApplyAudioHapticsStatusUi(AudioHapticsStatus status)
+    private void ApplyAudioHapticsStatusUi(DaemonAudioHapticsStatusResponse status)
     {
         if (status.IsRunning)
         {
@@ -2416,7 +2525,7 @@ public sealed partial class MainWindow : Window
         SaveAudioHapticsPathButton.IsEnabled = !_audioHapticsBusy;
     }
 
-    private void BrowseAudioHapticsButton_Click(object sender, RoutedEventArgs e)
+    private async void BrowseAudioHapticsButton_Click(object sender, RoutedEventArgs e)
     {
         if (_exiting || _audioHapticsBusy)
         {
@@ -2430,21 +2539,17 @@ public sealed partial class MainWindow : Window
         }
 
         AudioHapticsPathTextBox.Text = selected;
-        var saved = SaveUiConfigWith(
-            config =>
-            {
-                config.AudioHaptics ??= new AudioHapticsConfig();
-                config.AudioHaptics.ExecutablePath = selected;
-            },
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("audioHaptics.executablePath", selected) },
             "已选择并保存音频转震动路径：" + selected,
-            reloadEngine: false);
+            notifyReload: false);
         if (saved)
         {
             _ = RefreshAudioHapticsStatusAsync();
         }
     }
 
-    private void SaveAudioHapticsPathButton_Click(object sender, RoutedEventArgs e)
+    private async void SaveAudioHapticsPathButton_Click(object sender, RoutedEventArgs e)
     {
         if (_exiting || _audioHapticsBusy)
         {
@@ -2453,16 +2558,12 @@ public sealed partial class MainWindow : Window
 
         var path = (AudioHapticsPathTextBox.Text ?? string.Empty).Trim();
         AudioHapticsPathTextBox.Text = path;
-        var saved = SaveUiConfigWith(
-            config =>
-            {
-                config.AudioHaptics ??= new AudioHapticsConfig();
-                config.AudioHaptics.ExecutablePath = path;
-            },
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("audioHaptics.executablePath", path) },
             path.Length == 0
                 ? "已清空音频转震动路径配置。"
                 : "已保存音频转震动路径：" + path,
-            reloadEngine: false);
+            notifyReload: false);
         if (saved)
         {
             ShowNotice(InfoBarSeverity.Success, "音频转震动路径已保存", path.Length == 0 ? "已清空路径。" : path);
@@ -2470,7 +2571,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void AudioHapticsDisableLizardRescueCheckBox_Changed(object sender, RoutedEventArgs e)
+    private async void AudioHapticsDisableLizardRescueCheckBox_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressConfigEvents || _exiting)
         {
@@ -2478,16 +2579,12 @@ public sealed partial class MainWindow : Window
         }
 
         var enabled = AudioHapticsDisableLizardRescueCheckBox.IsChecked == true;
-        var saved = SaveUiConfigWith(
-            config =>
-            {
-                config.AudioHaptics ??= new AudioHapticsConfig();
-                config.AudioHaptics.DisableLizardRescue = enabled;
-            },
+        var saved = await SaveConfigFieldsAsync(
+            new[] { ("audioHaptics.disableLizardRescue", enabled ? "true" : "false") },
             enabled
                 ? "已开启 SC_LIZARD_RESCUE=0 注入（避免 8 秒兜底干扰 Steam Input）。"
                 : "已关闭 SC_LIZARD_RESCUE=0 注入。",
-            reloadEngine: false);
+            notifyReload: false);
         if (!saved)
         {
             ApplyConfigToUi(_uiConfig);
@@ -2505,16 +2602,13 @@ public sealed partial class MainWindow : Window
         var currentSaved = _uiConfig.AudioHaptics?.ExecutablePath ?? string.Empty;
         if (!string.Equals(pathText, currentSaved, StringComparison.Ordinal))
         {
-            if (!SaveUiConfigWith(
-                    config =>
-                    {
-                        config.AudioHaptics ??= new AudioHapticsConfig();
-                        config.AudioHaptics.ExecutablePath = pathText;
-                    },
-                    pathText.Length == 0
-                        ? "已保存音频转震动路径（空）。"
-                        : "已保存音频转震动路径：" + pathText,
-                    reloadEngine: false))
+            var saved = await SaveConfigFieldsAsync(
+                new[] { ("audioHaptics.executablePath", pathText) },
+                pathText.Length == 0
+                    ? "已保存音频转震动路径（空）。"
+                    : "已保存音频转震动路径：" + pathText,
+                notifyReload: false);
+            if (!saved)
             {
                 return;
             }
@@ -2550,14 +2644,24 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var audioConfig = (_uiConfig.AudioHaptics ?? new AudioHapticsConfig()).Clone();
-        var current = await Task.Run(() => _audioHapticsManager.GetStatus(audioConfig));
-        if (_exiting)
+        try
         {
-            return;
-        }
+            var current = await _cliClient.GetAudioHapticsStatusAsync();
+            if (_exiting)
+            {
+                return;
+            }
 
-        await ExecuteAudioHapticsActionAsync(start: !current.IsRunning, fromTray: true);
+            _latestAudioHapticsStatus = current;
+            await ExecuteAudioHapticsActionAsync(start: !current.IsRunning, fromTray: true);
+        }
+        catch (Exception ex)
+        {
+            if (!_exiting)
+            {
+                AppendLog("托盘切换音频转震动失败：" + ex.Message);
+            }
+        }
     }
 
     private async Task ExecuteAudioHapticsActionAsync(bool start, bool fromTray)
@@ -2566,9 +2670,9 @@ public sealed partial class MainWindow : Window
         UpdateAudioHapticsBusyState();
         try
         {
-            var audioConfig = (_uiConfig.AudioHaptics ?? new AudioHapticsConfig()).Clone();
-            var result = await Task.Run(() =>
-                start ? _audioHapticsManager.Start(audioConfig) : _audioHapticsManager.Stop(audioConfig));
+            var result = start
+                ? await _cliClient.StartAudioHapticsAsync()
+                : await _cliClient.StopAudioHapticsAsync();
             if (_exiting)
             {
                 return;
@@ -2592,8 +2696,9 @@ public sealed partial class MainWindow : Window
         {
             if (!_exiting)
             {
-                AppendLog((start ? "启动" : "关闭") + "音频转震动异常：" + ex.Message);
+                AppendLog((start ? "启动" : "关闭") + "音频转震动失败：" + ex.Message);
                 ShowNotice(InfoBarSeverity.Error, "音频转震动操作失败", ex.Message);
+                _ = RefreshAudioHapticsStatusAsync();
             }
         }
         finally
@@ -2659,7 +2764,6 @@ public sealed partial class MainWindow : Window
         try
         {
             filePtr = Marshal.AllocHGlobal(maxFileChars * sizeof(char));
-            // 缓冲区清零，防止尾部残留未初始化字符。
             var zeroInit = new char[maxFileChars];
             if (!string.IsNullOrEmpty(initialFileName) && initialFileName.Length < maxFileChars - 1)
             {
@@ -2729,15 +2833,28 @@ public sealed partial class MainWindow : Window
     // 小工具
     // ------------------------------------------------------------------
 
+    private static string GetDefaultConfigPath()
+    {
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SteamControllerDesk",
+            "config.json");
+    }
+
     private static string FormatNumber(double value)
     {
         return value.ToString("0.##", CultureInfo.InvariantCulture);
     }
 
+    private static string FormatDeadzone(double value)
+    {
+        return value.ToString("0.####", CultureInfo.InvariantCulture);
+    }
+
     private static string GetAppVersion()
     {
         var version = typeof(MainWindow).Assembly.GetName().Version;
-        return version is null ? "1.4.0" : version.Major + "." + version.Minor + "." + version.Build;
+        return version is null ? "2.0.0" : version.Major + "." + version.Minor + "." + version.Build;
     }
 
     private static bool CheckIsAdministrator()
@@ -2755,34 +2872,32 @@ public sealed partial class MainWindow : Window
 
     private sealed class BindingOption
     {
-        public BindingOption(string label, ActionBinding binding)
+        public BindingOption(string label, string action)
         {
             Label = label;
-            Binding = binding;
+            Action = action;
         }
 
         public string Label { get; }
 
-        public ActionBinding Binding { get; }
+        public string Action { get; }
     }
 
     private sealed class SlotEditor
     {
-        public SlotEditor(ComboBox combo, ControllerButton button, string label)
+        public SlotEditor(ComboBox combo, string canonicalButton, string label)
         {
             Combo = combo;
-            Button = button;
+            CanonicalButton = canonicalButton;
             Label = label;
         }
 
         public ComboBox Combo { get; }
 
-        public ControllerButton Button { get; }
+        public string CanonicalButton { get; }
 
         public string Label { get; }
     }
-
-    private sealed record AutoStartOperationResult(bool LegacyCleaned, string? LegacyCleanupError);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct OPENFILENAMEW
