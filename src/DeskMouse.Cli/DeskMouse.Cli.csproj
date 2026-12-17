@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>DeskMouse.Cli</RootNamespace>
+    <AssemblyName>DeskMouse.Cli</AssemblyName>
+    <Version>1.4.0</Version>
+    <FileVersion>1.4.0.0</FileVersion>
+    <AssemblyVersion>1.4.0.0</AssemblyVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 中权限要求：清单显式 asInvoker，绝不请求 UAC 提权。 -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DeskMouse.Core\DeskMouse.Core.csproj" />
+    <ProjectReference Include="..\DeskMouse.SteamSync\DeskMouse.SteamSync.csproj" />
+  </ItemGroup>
+
+</Project>
