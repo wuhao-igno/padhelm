@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/desk-core",
+    "crates/desk-steamsync",
+    "crates/desk-platform-win",
+    "crates/desk-daemon",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+authors = ["wuhao-igno"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

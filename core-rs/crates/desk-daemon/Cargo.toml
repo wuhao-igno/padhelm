@@ -1,0 +1,17 @@
+[package]
+name = "desk-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "desk-daemon"
+path = "src/main.rs"
+
+[dependencies]
+desk-core = { path = "../desk-core" }
+desk-steamsync = { path = "../desk-steamsync" }
+desk-platform-win = { path = "../desk-platform-win" }
+serde.workspace = true
+serde_json.workspace = true
