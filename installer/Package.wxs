@@ -2,14 +2,19 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!--
-    Steam Controller 桌面鼠的 MSI 定义（WiX 5，v4/v5 schema）。
+    Steam Controller 桌面鼠 v2.0.0 的 MSI 定义（WiX 5，v4/v5 schema）。
+
+    v2.0.0 架构说明：
+      DeskMouse.exe 为零 FFI WinUI 3 薄原生壳，由原生 Rust 核心 desk-daemon.exe 统一承担
+      125Hz 守护引擎与 Agent CLI 职责（已移除旧版 DeskMouse.Cli.exe / DeskMouse.Core.dll /
+      DeskMouse.SteamSync.dll）。
 
     安装期免 UAC 提权开机自启：
       MSI 本身以 perMachine 方式安装（安装时由 Windows Installer 提权一次）。
       安装/升级在 InstallFiles 之后以 SYSTEM 身份（Execute=deferred、Impersonate=no）
-      运行 DeskMouse.Cli.exe 的 autostart on 子命令（exe 参数指向主程序），注册计划任务
-      \SteamControllerDesk\AutoStart。该计划任务登录后以 HighestAvailable 和
-      minimized 启动参数静默启动 DeskMouse.exe，所以之后不再需要 UAC 确认。
+      运行 desk-daemon.exe 的 autostart on 子命令（exe 参数指向主程序 DeskMouse.exe），
+      注册计划任务 \SteamControllerDesk\AutoStart。该计划任务登录后以 HighestAvailable 和
+      minimized 最小化启动参数静默启动 DeskMouse.exe，所以之后不再需要 UAC 确认。
 
       WixQuietExec 来自 WixToolset.Util.wixext（构建时加 -ext WixToolset.Util.wixext），
       它会隐藏子进程窗口、不弹黑框，并把输出写入 MSI 日志。
@@ -21,7 +26,7 @@
   <Package
       Name="Steam Controller 桌面鼠"
       Manufacturer="wuhao-igno"
-      Version="1.4.0"
+      Version="2.0.0"
       Language="2052"
       Codepage="936"
       UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"
@@ -36,9 +41,9 @@
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 
-    <!-- 安装/升级：InstallFiles 之后注册提权开机自启计划任务；升级时也重新指向当前安装目录。 -->
+    <!-- 安装/升级：InstallFiles 之后调用原生 desk-daemon.exe 注册提权开机自启计划任务；升级时也重新指向当前安装目录。 -->
     <SetProperty Id="QuietAutostartOn"
-                 Value="&quot;[INSTALLFOLDER]DeskMouse.Cli.exe&quot; autostart on --exe &quot;[INSTALLFOLDER]DeskMouse.exe&quot;"
+                 Value="&quot;[INSTALLFOLDER]desk-daemon.exe&quot; autostart on --exe &quot;[INSTALLFOLDER]DeskMouse.exe&quot;"
                  Before="QuietAutostartOn"
                  Sequence="execute" />
     <CustomAction Id="QuietAutostartOn"

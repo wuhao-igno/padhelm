@@ -4,29 +4,24 @@
 不启动 Steam 时由 SDL3 直接读取手柄并映射为鼠标、键盘与语音唤醒键；启动 Steam 时自动礼让，
 并提供「Steam Controller 桌面鼠标」桌面布局模板的同步能力。
 
-程序由两部分组成：
+程序采用**跨平台 Rust 原生核心 + 零 FFI 原生 UI 薄壳 + 自研 UMDF2 VHF 虚拟 HID 驱动**三层架构：
 
-- **DeskMouse.exe**：WinUI 3 高权限托盘应用 + 映射引擎；
-- **DeskMouse.Cli.exe**：中权限 Agent 命令行伴随工具，负责配置、状态、Steam 模板同步、计划任务与手柄探测。
+- **desk-daemon.exe**（Rust 原生统一二进制，`core-rs/`，约 1.29 MB）：同时承担 125Hz 守护引擎（`daemon --control-stdin`）与完整 Agent CLI（`status` / `config` / `schema` / `sync-steam` / `autostart` / `audio-haptics` / `probe`），零 .NET 核心依赖；
+- **DeskMouse.exe**（WinUI 3 高权限托盘薄原生壳）：仅保留 Windows 界面与托盘，通过标准流 NDJSON（`DaemonProcessHost`）与 `--json` CLI（`DaemonCliClient`）零 FFI 托管和桥接 `desk-daemon.exe`；
+- **DeskMouse.VhfHid**（自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动）：暴露免 `TESTSIGNING` 虚拟键盘/鼠标/2D 滚轮设备，并由 `DeskMouse.VhfSetup.exe` 负责驱动安装与探针验收。
 
-> 当前版本 **v1.4.0**（产物 `SteamControllerDesk-1.4.0.msi`）。在 v1.3.2 基础上：
-> ① **正式启用 LT 组合键层（`LeftTriggerHold`）与 Schema v3 无损迁移**：默认开启 `leftTriggerHold`（进入阈值 `0.65`、退出阈值 `0.45`、未绑定自动回落基础层），预设刚需快捷键 **`LT + B = Backspace`（删除）** 与 **`LT + A = Space`（空格）**；读取 `v1`（按 `V1ToV2 → V2ToV3` 链式迁移）或 `v2` 配置时无损保留所有现有参数与基础绑定，并在 `LeftTriggerHold` 为空占位时自动补齐并启用默认 LT 组合键（已自定义过的绝不覆盖）；
-> ② **WinUI 3 主界面新增「LT 组合键（按住左扳机）」可视化编辑卡片**：支持总开关 ToggleSwitch、8 个常用组合槽位（`LT+A/B/X/Y` 与 `LT+十字键四向`）实时修改与立即原子保存、「恢复默认 LT 组合键（LT+B=删除、LT+A=空格）」按钮，并与外部热重载双向同步；
-> ③ **CLI 层绑定与开关支持**：新增 `DeskMouse.Cli.exe config set leftTriggerHold.enabled true|false` 与 `DeskMouse.Cli.exe config bind <Button> <Action> [--layer base|leftTrigger]`（`leftTrigger` 层设为 `None` 时移除条目回落基础层），`schema --json` 升至 `1.4.0`。
-> 相对 v1.3.1：
-> ① 新增**音频转震动驱动联动**（`AudioHapticsConfig` + `AudioHapticsManager`）：支持 WinUI 主界面卡片（运行状态 / `GetOpenFileNameW` 浏览 / 保存路径 / 一键启停 / 同目录 `USBPcapSetup-*.exe` 温和提示）、托盘右键菜单一键勾选开关，以及 CLI `audio-haptics status|start|stop` 与 `config set audioHaptics.*`；启动时默认注入 `SC_LIZARD_RESCUE=0` 并防双开，关闭时优先 `CloseMainWindow()` 等 1500ms 再兜底强杀进程树；
-> ② 默认配置优化：**左触摸板专注纯净 2D 滚轮**，不再默认绑定 `LeftTrackpadClick -> MouseButton: Right`（共 12 条默认键位；仍支持手动绑定与 `LeftPadClickGate` 防误触保护）；
-> ③ `DeskMouse.SteamSync` 补齐按控制器序列号生效的桌面布局检测：同步识别 `configset_<serial>.vdf` 的 `413080` 条目，对应 `413080\<serial>.vdf` 存在时纳入优先有效布局，缺失时明确警告 Steam 会回退到内置 `steamdesktop.vdf` 造成冲突。
-> 相对 v1.3.0：
-> ① 修复左触控板 `LeftPadClickGate` 误吞正常轻按：仅在真正输出滚轮刻度或相对防误触原点位移 `>= 0.06` 时才激活 120ms 保护窗，手指落板按压的 1%~3%（`0.01~0.03`）微抖不再激活滚轮保护；
-> ② 默认键位新增 `View → SystemAction: ToggleTouchKeyboard`（双框视图键一键唤起/收起 Win11 系统触摸键盘）；
-> ③ `DeskMouse.Cli.exe probe` 补充输出原始 `SDL_GamepadButton` 编号（0..25）及左右触控板最大 `pressure`。
-> 相对 v1.2.0：
-> ① 自研 `native/DeskMouse.VhfHid/`（UMDF 2.x + 收件箱 `Vhf.sys`，无 `.sys` 内核文件，无需 `TESTSIGNING`），暴露复合双 TLC 虚拟 HID 设备（Boot 兼容键盘 + 相对鼠标 + 2D 滚轮），`LLKHF_INJECTED == 0` 绕过豆包输入法过滤并穿透 UAC 安全桌面；
-> ② 严格 SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)` 仅限 SYSTEM/管理员打开，且在 `EvtFileCleanup` / `EvtFileClose` / `EvtDeviceD0Exit` 内置防粘键看门狗；
-> ③ `CompositeInputInjector` 优先使用 `VhfHidClient`；未安装驱动或故障时**仅在零按键/鼠键按住时**无缝降级到 `Win32InputInjector`（并支持空闲热恢复），`ToggleTouchKeyboard` 始终走 `Win32InputInjector`；
-> ④ 新增独立驱动运维与探针工具 `DeskMouse.VhfSetup.exe`（`status` / `install` / `uninstall` / `verify-probe`）；WinUI 主界面与 `DeskMouse.Cli.exe status --json` 均展示 `inputBackend`、`virtualHidReady`、`virtualHidVersion`、`fallbackReason`。
-> MSI 的 `UpgradeCode` 保持 `1D6CDDD7-00F8-4287-A61E-7653820EBC2E` 不变，`MajorUpgrade` 可直接覆盖升级 1.1.0 / 1.2.0 / 1.3.0 / 1.3.1 / 1.3.2。
+> 当前版本 **v2.0.0**（产物 `SteamControllerDesk-2.0.0.msi`）。相对 v1.4.0 完成核心层全面升级：
+> ① **Rust 原生核心重构（`core-rs/` 四 crate 分层）**：把配置、输入状态机、触觉/VHF 协议、Steam 共存状态机与 Steam VDF 同步全部沉淀到纯跨平台 crate（`desk-core`、`desk-steamsync`），Windows 平台适配收口到 `desk-platform-win`，并由统一原生二进制 `desk-daemon.exe` 对外提供守护引擎与全部 18 个 Agent CLI / 参数能力（也为后续 **macOS SwiftUI 薄壳**直接复用同一套 `desk-core` + `desk-steamsync` 做好准备）；
+> ② **零 FFI WinUI 3 薄原生壳（`DeskMouse.App`）**：彻底移除对 `DeskMouse.Core` / `DeskMouse.SteamSync` 的引用，主程序通过 `DaemonProcessHost`（Windows Job Object `KILL_ON_JOB_CLOSE` + `--control-stdin` 双向 NDJSON 控制协议）与 `DaemonCliClient` 托管 `desk-daemon.exe`，MSI 安装包不再夹带 `DeskMouse.Core.dll`、`DeskMouse.SteamSync.dll` 与旧版 `DeskMouse.Cli.exe`；
+> ③ **Rust + C# 双栈构建与 MSI 2.0.0**：`scripts\build.ps1` 串联 `cargo clippy -D warnings` + `cargo test --workspace`（127 条 Rust 测试）+ Release 编译 + `.NET 8` 编译 + 三套 C# 离线基线测试（3305 条断言），合计 3432 项全通过；`Package.wxs` 升级至 `2.0.0`，`QuietAutostartOn` 改调 `desk-daemon.exe autostart on`。
+>
+> 保留能力与历史基线（v1.1.0–v1.4.0）：
+> - 默认启用 **LT 组合键层（`leftTriggerHold`）**与 Schema v3 无损迁移（`LT + B = Backspace`、`LT + A = Space`）；
+> - **音频转震动驱动联动**（`AudioHapticsConfig` / `AudioHapticsManager`，注入 `SC_LIZARD_RESCUE=0` 与托盘勾选）；
+> - **左触摸板专注纯净 2D 滚轮** + **右触控板相对鼠标与 LRA 触觉反馈**（`0x82 HAPTIC_COMMAND`）；
+> - **Steam 按序列号布局巡检**（`configset_<serial>.vdf` + `413080\<serial>.vdf`）、`OffWhileSteam` / `OffOnlyInGame` / `Manual` 共存策略与 `mapped` / `blank` VDF 模板同步；
+> - **自研 UMDF2 VHF 复合虚拟 HID 驱动**（`LLKHF_INJECTED == 0` 穿透豆包输入法与 UAC 安全桌面，未安装时安全降级 `Win32SendInput`）；
+> - MSI 的 `UpgradeCode` 保持 `1D6CDDD7-00F8-4287-A61E-7653820EBC2E` 不变，`MajorUpgrade` 可直接从 v1.1.0 / v1.2.0 / v1.3.x / v1.4.0 无缝覆盖升级到 v2.0.0。
 
 ## 能力概览
 
@@ -67,8 +62,8 @@
 - **安全的 0 秒 Lizard Mode 恢复**：仅当释放原因为 `PauseOrSuspend` / `ProcessExit` **且** `SteamWatcher.State == NoSteam` 时，
   才向 Triton 发送 64 字节恢复帧 `[0x01,0x85,0…]`（`ID_SET_DEFAULT_DIGITAL_MAPPINGS`）与 `[0x01,0x8E,0…]`（`ID_LOAD_DEFAULT_SETTINGS`）；
   `YieldToSteam`（含进游戏交权）绝不发送。
-- **输入后端（VHF 虚拟 HID + 自动降级）**：`CompositeInputInjector` 优先通过 `VhfHidClient` 把键盘、相对鼠标、鼠键与 2D 滚轮注入自研 UMDF2 + VHF 虚拟 HID 驱动（`VhfVirtualHid`）；
-  驱动未安装或发生故障时，在零按键/鼠键按住的安全边界无感降级到 `Win32InputInjector`（`Win32SendInput`），并在 `runtime-status.json`、`DeskMouse.Cli.exe status --json` 与主界面状态卡展示 `inputBackend`、`virtualHidReady`、`virtualHidVersion` 与 `fallbackReason`。`ToggleTouchKeyboard` 始终走 Win32。
+- **输入后端（VHF 虚拟 HID + 自动降级）**：优先通过 `VhfClient` 把键盘、相对鼠标、鼠键与 2D 滚轮注入自研 UMDF2 + VHF 虚拟 HID 驱动（`VhfVirtualHid`）；
+  驱动未安装或发生故障时，在零按键/鼠键按住的安全边界无感降级到 `Win32SendInput`，并在 `runtime-status.json`、`desk-daemon.exe status --json` 与主界面状态卡展示 `inputBackend`、`virtualHidReady`、`virtualHidVersion` 与 `fallbackReason`。`ToggleTouchKeyboard` 始终走 Win32。
 - **免 UAC 提权开机自启**：MSI 安装/升级时在 `InstallFiles` 之后以 SYSTEM 身份注册计划任务
   `\SteamControllerDesk\AutoStart`；登录后延迟 3 秒以 `HighestAvailable` + `--minimized` 静默启动托盘程序，
   不再弹 UAC。卸载时用 `System64Folder\schtasks.exe` 删除计划任务。
@@ -121,89 +116,104 @@
 `config bind` 接受全部规范名与上述别名（共 21 个规范按键），大小写不敏感。
 动作还支持内置系统动作 `SystemAction: ToggleTouchKeyboard`（切换 Windows 触摸键盘）。
 
-## 系统架构
+## 系统架构（v2.0.0 分层设计）
 
 ```
-                     +----------------------------------------------+
-                     |  DeskMouse.Cli.exe（中权限，asInvoker）       |
-                     |  schema / status / config / sync-steam /      |
-                     |  autostart / probe                            |
-                     +----------------------+-----------------------+
-                                            | 原子写 config.json
-                                            v
-   %LOCALAPPDATA%\SteamControllerDesk\  config.json
-                                        runtime-status.json
-                                        startup.log
-                                            ^ ConfigWatcher 300ms 防抖热重载
-                                            |
-   +--------------------+   SDL3 HIDAPI  +--+------------------------------------------+
-   | Steam Controller    | --------------> | DeskMouse.exe（WinUI 3，高权限托盘）      |
-   | controller_triton   |                |  DeskMouseEngine（约 125Hz 轮询）         |
-   +--------------------+                 |    -> InputMapper 状态机                  |
-                                          |    -> Win32InputInjector（SendInput）     |
-                                          |  SteamWatcher / ConfigWatcher / 托盘 / UI |
-                                          +----------------------+-------------------+
-                                                                  | steam.exe 在运行时默认礼让
-                                                                  v
-                               Steam 桌面布局（controller_triton_desk_mouse.vdf）
++------------------------------------------------------------------------+
+|  DeskMouse.exe（WinUI 3 高权限托盘薄原生壳，零 FFI，不含映射核心）         |
+|  Program (单实例 / --minimized) + MainWindow + TrayIconManager         |
+|  DaemonProcessHost (Job Object + --control-stdin 双向 NDJSON)          |
+|  DaemonCliClient   (调用 desk-daemon.exe ... --json)                   |
++----------------------------+----------------------+--------------------+
+                             | NDJSON stdin/stdout  | CLI --json
+                             v                      v
++------------------------------------------------------------------------+
+|  desk-daemon.exe（Rust 原生统一二进制：守护引擎 + Agent CLI）            |
+|  ├── desk-daemon        (CLI 入口 + --control-stdin 协议 + 配置防抖同步) |
+|  ├── desk-platform-win  (SDL3 后端 / VHF IOCTL / SendInput / Steam探测) |
+|  ├── desk-core          [纯跨平台] 配置迁移/InputMapper/触觉/共存状态机  |
+|  └── desk-steamsync     [纯跨平台] KV1 VDF 解析 / Mapped & Blank / 巡检 |
++------+---------------------+----------------------+--------------------+
+       | SDL3 HIDAPI         | 原子写/防抖读         | 优先 VHF / 降级 Win32
+       v                     v                      v
++--------------+  %LOCALAPPDATA%\SteamControllerDesk\  +-----------------+
+| Steam        |    config.json                        | DeskMouse.VhfHid |
+| Controller   |    runtime-status.json                | (UMDF2 + Vhf.sys)|
+| (triton)     |    startup.log                        +-----------------+
++--------------+
+       ^
+       | steam.exe 运行时默认礼让 → Steam 桌面布局（mapped / blank .vdf）
 ```
+
+> 跨平台预留：`desk-core` 与 `desk-steamsync` 零 Win32 API 依赖，可直接编译为 macOS 原生静态库/守护核心，未来由 SwiftUI 薄壳通过同一套 NDJSON / CLI 协议托管复用。
 
 ### 组件职责
 
-- **DeskMouse.Core**（`net8.0-windows`）：SDL3 P/Invoke 后端、`InputMapper` 状态机、VHF 虚拟 HID 客户端与 `CompositeInputInjector` 自动降级、Win32 `SendInput` 注入、
-  `SteamWatcher`、`ConfigStore`/`ConfigWatcher`、`ScheduledTaskAutoStart`、`DeskMouseEngine`、运行态存储。
-  零第三方 NuGet 依赖。
+- **Rust 原生工作区 `core-rs/`（v2.0.0 核心）**：
+  - `desk-core`：纯跨平台核心库——`AppConfig` Schema v1→v2→v3 无损迁移与校验、`ConfigStore` 原子读写、`InputMapper` 状态机（右板相对鼠标、左板 2D 滚轮、LT 组合键迟滞层、RT 8 扇区轮盘状态机）、Triton `0x82`/`0x81` LRA 触觉协议、VHF 报告封包与 `SteamWatcher` 共存状态机；
+  - `desk-steamsync`：纯跨平台 Steam KV1 VDF 解析器、10 槽位 Mapped 模板生成、基于真实 `desktop_neptune.vdf` 的 Blank 清零模板生成、`configset_<serial>.vdf` 与 `413080` 序列号布局只读巡检；
+  - `desk-platform-win`：Windows 平台适配层——`SDL3.dll` 动态加载后端、VHF 虚拟 HID IOCTL 客户端、Win32 `SendInput` 与 `ToggleTouchKeyboard` 降级注入、Triton HID 触觉/Lizard 恢复、Steam 进程/注册表探测、计划任务自启与音频转震动伴侣管理；
+  - `desk-daemon`：编译为单文件原生可执行文件 `desk-daemon.exe`，提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 18 项 Agent CLI 命令/选项。
+- **DeskMouse.App**（`net8.0-windows10.0.19041.0`，WinUI 3，`requireAdministrator`）：零 FFI 薄原生壳（`Program` 单实例互斥 + `--minimized`、`MainWindow`、`TrayIconManager` 纯 Win32 托盘），通过 `DaemonBridge/`（`DaemonProcessHost`、`DaemonCliClient`、`DaemonModels`）托管 `desk-daemon.exe`，已移除对 `DeskMouse.Core` 与 `DeskMouse.SteamSync` 的项目引用。
 - **DeskMouse.VhfHid**（`native/DeskMouse.VhfHid/`）：自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动（键盘 + 相对鼠标 + 2D 滚轮）。
 - **DeskMouse.VhfSetup**（`net8.0-windows`）：独立虚拟 HID 驱动安装、卸载、状态检查与 `WH_KEYBOARD_LL`/`WH_MOUSE_LL` 实机验收探针工具。
-- **DeskMouse.SteamSync**（`net8.0`）：VDF 解析/生成/校验、Steam 目录探测、只读巡检、模板同步。
-- **DeskMouse.Cli**（`net8.0-windows`，`asInvoker` 中权限）：`CliCommandRunner` 解析全部参数并输出中文/JSON；
-  `CliDependencies` 可注入替身以离线测试。
-- **DeskMouse.App**（WinUI 3，`requireAdministrator`）：`Program` 单实例互斥 + `--minimized`；
-  `MainWindow` 界面；`TrayIconManager` 纯 Win32 托盘（Shell_NotifyIcon + 子类化窗口过程）；
-  启动早期日志写入 `startup.log`。
-- **三套离线测试**：`DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`（独立控制台自检程序，无 xUnit 依赖）。
+- **C# 基线库与三套离线测试**（`DeskMouse.Core`、`DeskMouse.SteamSync`、`DeskMouse.Cli` + `DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`）：保留在解决方案中作为协议与行为对照基线，每次双栈构建均全量回归验证。
 
 ### 高权限 / 中权限边界
 
 - `DeskMouse.exe` 的清单是 `requireAdministrator`；托盘常驻由计划任务以 `HighestAvailable` 启动，
-  因此引擎处于高完整性级别，可向以管理员运行的窗口（以及部分提权的输入法悬浮窗口）注入 `SendInput`，
-  不受 UIPI 对低权限进程的限制。
-- `DeskMouse.Cli.exe` 的清单是 `asInvoker`，始终以调用者权限运行；只有 `autostart on/off` 需要管理员，
+  拉起的子进程 `desk-daemon.exe` 继承高完整性级别并绑定 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），
+  可打开严格 SDDL 保护的 VHF 驱动并向管理员窗口/输入法悬浮窗注入输入，主窗口异常退出时子进程也会由内核立即回收。
+- 直接在普通终端调用 `desk-daemon.exe` 时以调用者权限运行；只有 `autostart on/off` 需要管理员权限，
   非管理员会得到中文提示和退出码 1，不会做任何修改。
-- CLI 修改 `config.json` 后，运行中的 `DeskMouse.exe` 自动热重载；不需要也不应该重启主程序。
+- CLI 修改 `config.json` 后，运行中的 `desk-daemon.exe` 自动热重载，UI 通过 `--control-stdin` 实时收到新状态；不需要也不应该重启主程序。
 - MSI 的安装期自定义动作由 Windows Installer 以 SYSTEM 身份执行（`Execute=deferred`、`Impersonate=no`），
-  因此注册计划任务时不需要用户再次确认 UAC。
+  直接调用 `"[INSTALLFOLDER]desk-daemon.exe" autostart on --exe "[INSTALLFOLDER]DeskMouse.exe"`，不需要用户再次确认 UAC。
 
 ### 关键路径
 
 | 用途 | 路径 |
 |---|---|
 | 安装目录 | `C:\Program Files\Steam Controller Desk\` |
-| 主程序 | `C:\Program Files\Steam Controller Desk\DeskMouse.exe` |
-| CLI | `C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe` |
+| 主程序（WinUI 3 薄壳） | `C:\Program Files\Steam Controller Desk\DeskMouse.exe` |
+| Rust 原生核心 / CLI | `C:\Program Files\Steam Controller Desk\desk-daemon.exe` |
 | 配置 | `%LOCALAPPDATA%\SteamControllerDesk\config.json` |
 | 运行态 | `%LOCALAPPDATA%\SteamControllerDesk\runtime-status.json` |
 | 启动诊断日志 | `%LOCALAPPDATA%\SteamControllerDesk\startup.log`（不可写时回退 `%TEMP%\DeskMouse-startup.log`） |
 | 计划任务 | `\SteamControllerDesk\AutoStart` |
 | Steam 模板 | `<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf` |
 | 开始菜单快捷方式 | `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Steam Controller 桌面鼠\Steam Controller 桌面鼠.lnk` |
-| MSI（构建产物，不入库） | `installer\out\SteamControllerDesk-1.4.0.msi` |
+| MSI（构建产物，不入库） | `installer\out\SteamControllerDesk-2.0.0.msi` |
 | 发布目录（构建产物，不入库） | `publish\` |
 | UIPI 排查辅助（只读） | `scripts\inspect-integrity.ps1`（读取指定进程的令牌完整性级别，用法见交接手册） |
 
-`runtime-status.json` 由引擎在状态变化或约每 1 秒心跳时原子写入；`status` 通过 PID 判活，PID 已退出的残留文件会标记
+`runtime-status.json` 由守护引擎在状态变化或约每 1 秒心跳时原子写入；`status` 通过 PID 判活，PID 已退出的残留文件会标记
 `staleStatusFile=true`。界面里的「运行日志」只保留最近 30 条内存记录，不落盘；启动失败细节看 `startup.log`。
 
-## Agent CLI 全部命令示例
+## Agent CLI 与守护协议（desk-daemon.exe）
 
 安装后的默认路径：
 
 ```powershell
-$cli = 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe'
+$cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 ```
 
-全局选项（可放在命令任意位置）：`--json` 输出干净 UTF-8 JSON；`--config <path>` 覆盖配置文件路径
-（`status` 同时读取同目录的 `runtime-status.json`，便于隔离测试）；`--help` / `-h`。
+### 守护进程模式与双向 NDJSON 控制协议
+
+```powershell
+# 独立运行 125Hz 原生守护引擎
+& $cli daemon
+
+# 由 WinUI 3 / 未来 SwiftUI 薄壳托管：启用 stdin/stdout 双向 NDJSON 协议（stdin EOF 时优雅退出）
+& $cli daemon --control-stdin
+```
+
+- **stdin 指令（每行一条 JSON）**：`{"cmd":"pause"}`、`{"cmd":"resume"}`、`{"cmd":"reload"}`、`{"cmd":"yield","active":true|false}`、`{"cmd":"shutdown"}`；
+- **stdout 事件（每行一条 JSON 并立即 flush）**：`ready`（`pid`、`version`）、`status`（完整 `RuntimeStatus`）、`radial`（`open`/`update`/`commit`/`cancel` + `sessionId`、`activeIndex`、`items`）、`log`（`info`/`warn`/`error`、`message`）。
+
+### 全局选项与退出码
+
+全局选项（可放在命令任意位置）：`--json` 输出干净 UTF-8 JSON；`--config <path>` 覆盖配置文件路径；`--status <path>` 覆盖运行态路径（默认跟随 `--config` 同目录，便于隔离测试）；`--help` / `-h`；`--version`。
 退出码：`0` 成功，`1` 运行失败（含权限不足、Steam 目录不可用等），`2` 参数错误或配置校验失败。
 出错且带 `--json` 时 stdout 也是 `{ "ok": false, "error": "...", "errorCode": "..." }`，stderr 另附中文说明。
 
@@ -325,7 +335,7 @@ $cli = 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe'
 ```jsonc
 {
   "schemaVersion": 3,
-  "leftTriggerHold": {          // 左扳机迟滞修饰层，v1.4.0 默认启用
+  "leftTriggerHold": {          // 左扳机迟滞修饰层，默认启用
     "enabled": true,
     "enterThreshold": 0.65,
     "exitThreshold": 0.45,
@@ -380,7 +390,7 @@ $cli = 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe'
 
 任务名 `\SteamControllerDesk\AutoStart`，XML 含 `LogonTrigger` + `<Delay>PT3S</Delay>`、
 `GroupId=S-1-5-32-544`（Administrators 组 SID）、`RunLevel=HighestAvailable`、`--minimized` 参数。
-`--exe` 省略时默认使用与 `DeskMouse.Cli.exe` 同目录的 `DeskMouse.exe`。
+`--exe` 省略时默认使用与 `desk-daemon.exe` 同目录的 `DeskMouse.exe`。
 
 ### 手柄探测
 
@@ -408,26 +418,29 @@ $cli = 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe'
 ### 环境要求
 
 - Windows 10 1809+ / Windows 11 **x64**，PowerShell 5.1 或 PowerShell 7（脚本只用两者都支持的语法，并保存为 UTF-8 BOM）；
-- .NET 8 SDK：默认使用 `%LOCALAPPDATA%\Microsoft\dotnet\dotnet.exe`，不存在时回退 PATH 中的 `dotnet.exe`；
-- 运行 WinUI 3 应用需要 Windows App Runtime 1.8（未随仓库提供）；
+- **Rust 工具链**（`cargo.exe` / `rustc` / `clippy`）：默认使用 `%USERPROFILE%\.cargo\bin\cargo.exe`，不存在时回退 PATH 中的 `cargo.exe`；
+- **.NET 8 SDK**：默认使用 `%LOCALAPPDATA%\Microsoft\dotnet\dotnet.exe`，不存在时回退 PATH 中的 `dotnet.exe`；
+- 运行 WinUI 3 应用需要 **Windows App Runtime 1.8**（未随仓库提供）；
 - 首次执行 `ensure-sdl3.ps1` 会从 SDL 官方 GitHub Release 下载 **SDL3 3.4.22** 的 `win32-x64` 包并校验 SHA-256，
   只解压 `native\win-x64\SDL3.dll`；
 - 首次准备 WiX 需要 NuGet 网络；之后可离线复用 `installer\.tools`。
 
-### 一键构建 + 离线测试
+### 一键双栈构建 + 联合测试
 
 ```powershell
 cd C:\src\steam-controller-desk-mouse
 pwsh -File .\scripts\build.ps1
 ```
 
-脚本步骤：
+脚本步骤（PowerShell 5.1 / 7 兼容）：
 
-1. 调用 `scripts\ensure-sdl3.ps1`，保证 `native\win-x64\SDL3.dll` 存在；
-2. 用 .NET 8 SDK 执行 `dotnet build SteamControllerDesk.sln -c Release -warnaserror -p:Platform=x64`，
-   编译全部 8 个项目：`DeskMouse.Core`、`DeskMouse.SteamSync`、`DeskMouse.Cli`、`DeskMouse.VhfSetup`、`DeskMouse.App`、
-   `DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`；
-3. 依次运行三套测试，并打印合计断言汇总；任一步失败立即非 0 退出。
+1. `[1/5]` 调用 `scripts\ensure-sdl3.ps1`，保证 `native\win-x64\SDL3.dll` 存在；
+2. `[2/5]` 在 `core-rs\` 执行 Rust 核心检查与 Release 编译：
+   `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace`（127 条测试）→ `cargo build --release -p desk-daemon`（约 1.29 MB）；
+3. `[3/5]` 用 .NET 8 SDK 执行 `dotnet build SteamControllerDesk.sln -c Release -warnaserror -p:Platform=x64 --nologo`，
+   `DeskMouse.App` 自动复制新鲜编出的 `desk-daemon.exe` 与 `SDL3.dll`；
+4. `[4/5]` 依次运行三套 C# 离线基线测试（`DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`）；
+5. `[5/5]` 输出 Rust（127 条）+ C#（3305 条断言）= 合计 3432 项双栈联合校验汇总；任一步失败立即非 0 退出。
 
 ### 驱动编译、安装与探针验证（UMDF2 + VHF）
 
@@ -448,50 +461,50 @@ $setup = '.\src\DeskMouse.VhfSetup\bin\x64\Release\net8.0-windows10.0.19041.0\De
 & $setup uninstall --json
 ```
 
-### 生成 WiX 5 MSI
+### 生成 WiX 5 MSI（v2.0.0）
 
 ```powershell
 pwsh -File .\installer\build-msi.ps1
-# 跳过测试（仅发布 + 打包）：
+# 跳过测试（仅确保 desk-daemon.exe 存在后直接发布 + 打包）：
 pwsh -File .\installer\build-msi.ps1 -SkipTests
 # 可选参数：
-pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -WixVersion '5.0.2'
+pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -CargoPath 'C:\path\to\cargo.exe' -WixVersion '5.0.2'
 ```
 
 脚本实际流程：
 
 1. 调用 `scripts\ensure-sdl3.ps1`；
-2. 默认调用 `scripts\build.ps1`（编译 + 三套离线测试）；`-SkipTests` 时跳过；
+2. 默认调用 `scripts\build.ps1`（Rust + .NET 8 双栈构建与联合测试）；`-SkipTests` 时跳过测试，仅确保 `core-rs\target\release\desk-daemon.exe` 已存在（缺失时自动编译）；
 3. 清空 `publish\`，用 `dotnet publish`（`-c Release -r win-x64 --self-contained false -p:Platform=x64`）
-   发布 `DeskMouse.App`，校验 `DeskMouse.exe`、`DeskMouse.pri`、`App.xbf`、`MainWindow.xbf`、`SDL3.dll`；
-4. 把 `DeskMouse.Cli` 发布到**同一个** `publish\` 目录，校验 App 的 PRI/XBF/SDL3、共享的
-   `DeskMouse.Core.dll`/`DeskMouse.SteamSync.dll` 与两份独立的 `*.deps.json`、`*.runtimeconfig.json` 都在；
-   随后直接运行 `publish\DeskMouse.Cli.exe schema --json` 并解析结果（`tool=DeskMouse.Cli`、`version=1.2.0`）；
+   仅发布 `DeskMouse.App`，并确保同步 `core-rs\target\release\desk-daemon.exe` 到 `publish\desk-daemon.exe`（不再合并旧版 `DeskMouse.Cli`）；
+4. 校验 `publish\` 必备清单（`DeskMouse.exe`、`DeskMouse.dll`、`DeskMouse.deps.json`、`DeskMouse.runtimeconfig.json`、`DeskMouse.pri`、`App.xbf`、`MainWindow.xbf`、`SDL3.dll`、`Assets\DeskMouse.ico`、`desk-daemon.exe`），
+   并**反向校验不存在**旧核/旧 CLI 残留（`DeskMouse.Core.dll`、`DeskMouse.SteamSync.dll`、`DeskMouse.Cli.exe`）；
+   随后运行 `publish\desk-daemon.exe schema --json` 自检并断言 `tool=desk-daemon`、`version=2.0.0`；
 5. 准备 WiX 5.0.2：`installer\.tools\wix.exe` 不存在时，执行
    `dotnet tool install --tool-path installer\.tools wix --version 5.0.2`；并确保
    `WixToolset.Util.wixext` 已在当前用户的 WiX 全局扩展缓存中（`wix extension add -g ...`，`WixQuietExec` 所需）；
-6. 执行 `wix build installer\Package.wxs -arch x64 -ext WixToolset.Util.wixext -o installer\out\SteamControllerDesk-1.2.0.msi`。
+6. 执行 `wix build installer\Package.wxs -arch x64 -ext WixToolset.Util.wixext -o installer\out\SteamControllerDesk-2.0.0.msi`。
    WiX 的 TEMP 与中间目录固定到 `installer\out\wix-temp`（部分受限环境中系统 `%TEMP%` 无法创建临时子目录），
    构建成功会打印 MSI 路径与大小。
 
 本机实测产物：
 
-- `installer\out\SteamControllerDesk-1.2.0.msi`，**9.35 MB（9,801,728 字节）**；
-- `publish\` 共 **57 个文件**（含 `DeskMouse.exe`、`DeskMouse.Cli.exe`、`DeskMouse.pri`、`App.xbf`、
-  `MainWindow.xbf`、`SDL3.dll`、`Assets\DeskMouse.ico` 及全部依赖 DLL）；
-- 同目录还会生成 `SteamControllerDesk-1.2.0.wixpdb`（调试符号，非安装必需）。
+- `installer\out\SteamControllerDesk-2.0.0.msi`，**9.60 MB（10,063,872 字节）**；
+- `publish\` 共 **49 个文件**（含 `DeskMouse.exe`、`desk-daemon.exe`（1,348,608 字节）、`DeskMouse.pri`、`App.xbf`、
+  `MainWindow.xbf`、`SDL3.dll`、`Assets\DeskMouse.ico` 及 Windows App SDK 投影 DLL，无任何旧版 `.NET` 核心或旧 CLI 残留）；
+- 同目录还会生成 `SteamControllerDesk-2.0.0.wixpdb`（调试符号，非安装必需）。
 
 ### MSI 内容与自定义动作
 
-- `Name="Steam Controller 桌面鼠"`、`Manufacturer="wuhao-igno"`、`Version="1.2.0"`、`Language="2052"`、
+- `Name="Steam Controller 桌面鼠"`、`Manufacturer="wuhao-igno"`、`Version="2.0.0"`、`Language="2052"`、
   `Codepage="936"`、`Scope="perMachine"`、`Compressed="yes"`、`MediaTemplate EmbedCab="yes"`；
-- 沿用 v1.0.0 的 `UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"` 不变，`MajorUpgrade`（降级有中文提示）；
+- 沿用 v1.x 的 `UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"` 不变，`MajorUpgrade`（降级有中文提示）；
   每次构建的 `ProductCode` 自动不同，升级时走 MajorUpgrade；
-- 安装目录 `C:\Program Files\Steam Controller Desk\`，`Files Include="..\publish\**"` 收录全部 57 个文件；
+- 安装目录 `C:\Program Files\Steam Controller Desk\`，`Files Include="..\publish\**"` 收录全部 49 个文件；
 - 开始菜单快捷方式「Steam Controller 桌面鼠」→ `[INSTALLFOLDER]DeskMouse.exe`；
   **不绑定 MSI Icon 表**，从固定路径 exe 读取内嵌图标，避免升级后任务栏固定副本丢图标；
 - **安装/升级自定义动作**（`WixQuietExec`，`Execute=deferred`、`Impersonate=no`、`Return=ignore`）：
-  `"[INSTALLFOLDER]DeskMouse.Cli.exe" autostart on --exe "[INSTALLFOLDER]DeskMouse.exe"`；
+  `"[INSTALLFOLDER]desk-daemon.exe" autostart on --exe "[INSTALLFOLDER]DeskMouse.exe"`；
   排在 `InstallFiles` 之后，条件 `(NOT Installed OR REINSTALL OR UPGRADINGPRODUCTCODE) AND NOT REMOVE="ALL"`；
 - **卸载自定义动作**：`"[System64Folder]schtasks.exe" /Delete /TN "\SteamControllerDesk\AutoStart" /F`；
   排在 `InstallInitialize` 之后、`RemoveFiles` 之前，条件 `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`，不依赖应用文件；
@@ -500,11 +513,11 @@ pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -WixVer
 
 ### 安装、启动与卸载
 
-1. 双击 `installer\out\SteamControllerDesk-1.2.0.msi`（或 `msiexec /i ...`）。perMachine 安装会让 UAC 确认一次，
+1. 双击 `installer\out\SteamControllerDesk-2.0.0.msi`（或 `msiexec /i ...`）。perMachine 安装会让 UAC 确认一次，
    向导完成后文件落在 `C:\Program Files\Steam Controller Desk\`，并已注册计划任务与开始菜单快捷方式。
-   **从 v1.0.0 / v1.1.0 覆盖升级**：直接运行 1.2.0 MSI 即可（同一 `UpgradeCode` + `MajorUpgrade`，不必先手工卸载）；
-   `%LOCALAPPDATA%\SteamControllerDesk\config.json` 保留，旧配置缺失的 `trackpadHapticsEnabled` / `trackpadHapticsStrength`
-   自动按 `true` / `Medium` 生效；`schemaVersion: 1` 的旧配置会在首次读取时无损迁移为 v2 并自动补齐双触摸板按压绑定。
+   **从 v1.1.0–v1.4.0 覆盖升级**：直接运行 `2.0.0` MSI 即可（同一 `UpgradeCode` + `MajorUpgrade`，不必先手工卸载）；
+   `%LOCALAPPDATA%\SteamControllerDesk\config.json` 保留，旧配置若为 `schemaVersion: 1` 或 `2`，
+   Rust 核心会在首次读取时按 `V1→V2→V3` 无损迁移为 v3并原子写回。
 2. **免 UAC 自启**：注销/重启后登录，计划任务延迟 3 秒以 `HighestAvailable` + `--minimized` 启动到托盘。
    验收时也可直接运行 `schtasks /Run /TN "\SteamControllerDesk\AutoStart"` 模拟登录触发，不应再弹 UAC。
 3. 手动从开始菜单快捷方式启动 `DeskMouse.exe` 时，因为清单是 `requireAdministrator`，会弹一次 UAC；这是预期行为。
@@ -512,8 +525,8 @@ pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -WixVer
 
    ```powershell
    schtasks /Query /TN "\SteamControllerDesk\AutoStart" /XML
-   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' autostart status --json
-   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' status --json
+   & 'C:\Program Files\Steam Controller Desk\desk-daemon.exe' autostart status --json
+   & 'C:\Program Files\Steam Controller Desk\desk-daemon.exe' status --json
    ```
 
 4. 卸载：设置 → 应用 → 已安装的应用 → 「Steam Controller 桌面鼠」→ 卸载（或对该 MSI 选卸载）。
@@ -527,7 +540,7 @@ pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -WixVer
 1. **写入模板**：先确认当前配置已保存（必要时 `config reset` 回到一期默认），再执行：
 
    ```powershell
-   & 'C:\Program Files\Steam Controller Desk\DeskMouse.Cli.exe' sync-steam --apply --json
+   & 'C:\Program Files\Steam Controller Desk\desk-daemon.exe' sync-steam --apply --json
    ```
 
    确认返回 `ok=true`、`written=true`、`verified=true`，且 `targetPath` 指向

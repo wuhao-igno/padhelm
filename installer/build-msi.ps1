@@ -1,26 +1,29 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    发布 Steam Controller 桌面鼠并生成 WiX 5 MSI 安装包。
+    发布 Steam Controller 桌面鼠 v2.0.0 并生成 WiX 5 MSI 安装包。
 
 .DESCRIPTION
     依次执行：
       1. 调用 scripts\ensure-sdl3.ps1，确保 native\win-x64\SDL3.dll 就位；
-      2. 默认调用 scripts\build.ps1（编译全部 7 个项目并运行三套离线测试），
-         可用 -SkipTests 跳过这一步；
-      3. 清空 publish\ 并发布 DeskMouse.App（Release / win-x64 / 框架依赖），
-         校验 DeskMouse.exe、DeskMouse.pri、App.xbf、MainWindow.xbf、SDL3.dll；
-      4. 把 DeskMouse.Cli 发布到同一个 publish\ 目录，确认两份 .deps.json /
-         .runtimeconfig.json 与 WinUI 资源互不破坏，并运行 schema --json 自检；
+      2. 默认调用 scripts\build.ps1（Rust clippy/测试/Release 编译 + .NET 8 编译 + 三套 C# 离线测试）；
+         若指定 -SkipTests，则仅确保 core-rs\target\release\desk-daemon.exe 已存在
+         （不存在时自动执行 cargo build --release -p desk-daemon）；
+      3. 清空 publish\ 并发布 DeskMouse.App（Release / win-x64 / --self-contained false），
+         确保 core-rs\target\release\desk-daemon.exe 已复制到 publish\desk-daemon.exe
+         （不再将旧版 DeskMouse.Cli 合并进 publish\）；
+      4. 校验 publish\ 必备文件与无旧核残留（不存在 DeskMouse.Core.dll / DeskMouse.SteamSync.dll /
+         DeskMouse.Cli.exe），并运行 publish\desk-daemon.exe schema --json 自检（v2.0.0）；
       5. 准备 WiX 5.0.2（installer\.tools\wix.exe）
          与 WixToolset.Util.wixext 扩展（WixQuietExec 静默执行自定义动作所需）；
-    6. 构建 installer\out\SteamControllerDesk-1.4.0.msi，并打印路径与大小。
+      6. 构建 installer\out\SteamControllerDesk-2.0.0.msi，并打印路径与大小。
 
     本脚本只构建安装包，不会安装 MSI，也不会写真实的 Steam 目录或计划任务。
 #>
 [CmdletBinding()]
 param(
     [string]$DotnetPath = (Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'),
+    [string]$CargoPath = (Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'),
     [string]$WixVersion = '5.0.2',
     [switch]$SkipTests
 )
@@ -36,6 +39,7 @@ catch {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
+$coreRsDir = Join-Path $root 'core-rs'
 $scriptsDir = Join-Path $root 'scripts'
 $ensureSdl = Join-Path $scriptsDir 'ensure-sdl3.ps1'
 $buildScript = Join-Path $scriptsDir 'build.ps1'
@@ -43,9 +47,9 @@ $publishDir = Join-Path $root 'publish'
 $toolsDir = Join-Path $PSScriptRoot '.tools'
 $outDir = Join-Path $PSScriptRoot 'out'
 $appProject = Join-Path $root 'src\DeskMouse.App\DeskMouse.App.csproj'
-$cliProject = Join-Path $root 'src\DeskMouse.Cli\DeskMouse.Cli.csproj'
+$daemonReleaseExe = Join-Path $coreRsDir 'target\release\desk-daemon.exe'
 $wix = Join-Path $toolsDir 'wix.exe'
-$msi = Join-Path $outDir 'SteamControllerDesk-1.4.0.msi'
+$msi = Join-Path $outDir 'SteamControllerDesk-2.0.0.msi'
 
 if ([string]::IsNullOrWhiteSpace($DotnetPath) -or -not (Test-Path -LiteralPath $DotnetPath)) {
     $dotnetCommand = Get-Command dotnet.exe -ErrorAction SilentlyContinue
@@ -57,23 +61,25 @@ if ([string]::IsNullOrWhiteSpace($DotnetPath) -or -not (Test-Path -LiteralPath $
 }
 $DotnetPath = (Resolve-Path -LiteralPath $DotnetPath).Path
 
-foreach ($requiredPath in @($ensureSdl, $buildScript, $appProject, $cliProject)) {
+$resolvedCargoPath = $null
+if (-not [string]::IsNullOrWhiteSpace($CargoPath) -and (Test-Path -LiteralPath $CargoPath)) {
+    $resolvedCargoPath = (Resolve-Path -LiteralPath $CargoPath).Path
+}
+else {
+    $cargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if ($null -ne $cargoCommand -and -not [string]::IsNullOrWhiteSpace($cargoCommand.Source)) {
+        $resolvedCargoPath = (Resolve-Path -LiteralPath $cargoCommand.Source).Path
+    }
+}
+
+foreach ($requiredPath in @($coreRsDir, $ensureSdl, $buildScript, $appProject)) {
     if (-not (Test-Path -LiteralPath $requiredPath)) {
         throw "缺少构建输入：$requiredPath"
     }
 }
 
-# 发布 App 后必须存在的 WinUI / SDL3 文件；缺任何一个都说明发布不完整。
-$requiredAppFiles = @(
-    'DeskMouse.exe',
-    'DeskMouse.pri',
-    'App.xbf',
-    'MainWindow.xbf',
-    'SDL3.dll'
-)
-
-# App 与 CLI 合并发布到同一目录后必须同时存在的文件（含两份 .deps.json / .runtimeconfig.json）。
-$requiredMergedFiles = @(
+# 发布目录必须包含的 WinUI 3 薄原生壳、SDL3 与 Rust 原生核心文件。
+$requiredPublishFiles = @(
     'DeskMouse.exe',
     'DeskMouse.dll',
     'DeskMouse.deps.json',
@@ -83,12 +89,14 @@ $requiredMergedFiles = @(
     'MainWindow.xbf',
     'SDL3.dll',
     'Assets\DeskMouse.ico',
+    'desk-daemon.exe'
+)
+
+# 严禁在 v2.0.0 发布包中出现的旧版 .NET 核心与旧 CLI 残留。
+$forbiddenLegacyFiles = @(
     'DeskMouse.Core.dll',
     'DeskMouse.SteamSync.dll',
-    'DeskMouse.Cli.exe',
-    'DeskMouse.Cli.dll',
-    'DeskMouse.Cli.deps.json',
-    'DeskMouse.Cli.runtimeconfig.json'
+    'DeskMouse.Cli.exe'
 )
 
 Write-Host ''
@@ -100,15 +108,44 @@ if ($LASTEXITCODE -ne 0) {
 
 if (-not $SkipTests) {
     Write-Host ''
-    Write-Host '================ [2/6] 编译并运行三套离线测试 ================' -ForegroundColor Cyan
-    & $buildScript -DotnetPath $DotnetPath
+    Write-Host '================ [2/6] 运行双栈构建与联合测试（Rust + .NET 8） ================' -ForegroundColor Cyan
+    if ([string]::IsNullOrWhiteSpace($resolvedCargoPath)) {
+        & $buildScript -DotnetPath $DotnetPath
+    }
+    else {
+        & $buildScript -DotnetPath $DotnetPath -CargoPath $resolvedCargoPath
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "scripts\build.ps1 失败（退出码 $LASTEXITCODE），已中止 MSI 打包。"
     }
 }
 else {
     Write-Host ''
-    Write-Host '================ [2/6] 已指定 -SkipTests，跳过编译与三套离线测试 ================' -ForegroundColor Yellow
+    Write-Host '================ [2/6] 已指定 -SkipTests，跳过测试并校验 desk-daemon.exe ================' -ForegroundColor Yellow
+    if (-not (Test-Path -LiteralPath $daemonReleaseExe -PathType Leaf)) {
+        if ([string]::IsNullOrWhiteSpace($resolvedCargoPath)) {
+            throw "找不到 $daemonReleaseExe，且无法定位 cargo.exe 进行编译。"
+        }
+
+        Write-Host "未找到 $daemonReleaseExe，正在执行 cargo build --release -p desk-daemon ..."
+        Push-Location $coreRsDir
+        try {
+            & $resolvedCargoPath build --release -p desk-daemon
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release -p desk-daemon 失败（退出码 $LASTEXITCODE）。"
+            }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+    else {
+        Write-Host "已存在 Rust Release 产物：$daemonReleaseExe"
+    }
+}
+
+if (-not (Test-Path -LiteralPath $daemonReleaseExe -PathType Leaf)) {
+    throw "缺少 Rust Release 产物：$daemonReleaseExe"
 }
 
 Write-Host ''
@@ -123,47 +160,52 @@ if ($LASTEXITCODE -ne 0) {
     throw "DeskMouse.App 发布失败（退出码 $LASTEXITCODE）。"
 }
 
-foreach ($file in $requiredAppFiles) {
-    if (-not (Test-Path -LiteralPath (Join-Path $publishDir $file) -PathType Leaf)) {
-        throw "App 发布目录缺少必需文件：$file（WinUI 3 非打包应用缺 PRI/XBF 会无法启动；缺 SDL3.dll 会无法读取手柄）。"
-    }
-}
-Write-Host ("Desktop App 发布校验通过：{0}" -f ($requiredAppFiles -join '、'))
+$daemonPublishExe = Join-Path $publishDir 'desk-daemon.exe'
+Copy-Item -LiteralPath $daemonReleaseExe -Destination $daemonPublishExe -Force
+Write-Host "已同步最新 desk-daemon.exe -> $daemonPublishExe"
 
 Write-Host ''
-Write-Host '================ [4/6] 发布 DeskMouse.Cli 到同一 publish 目录并自检 ================' -ForegroundColor Cyan
-& $DotnetPath publish $cliProject -c Release -r win-x64 --self-contained false -p:Platform=x64 -o $publishDir --nologo
-if ($LASTEXITCODE -ne 0) {
-    throw "DeskMouse.Cli 发布失败（退出码 $LASTEXITCODE）。"
-}
-
-foreach ($file in $requiredMergedFiles) {
+Write-Host '================ [4/6] 校验 publish 清单、无旧核残留并自检 desk-daemon.exe ================' -ForegroundColor Cyan
+foreach ($file in $requiredPublishFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $publishDir $file) -PathType Leaf)) {
-        throw "合并发布目录缺少必需文件：$file（App 与 CLI 的 .deps.json/.runtimeconfig.json 必须各自保留）。"
+        throw "发布目录缺少必需文件：$file（WinUI 3 非打包应用缺 PRI/XBF 会无法启动；缺 SDL3.dll 或 desk-daemon.exe 会导致原生引擎无法工作）。"
     }
 }
-Write-Host '合并发布校验通过：App/CLI 的 exe、WinUI PRI/XBF、SDL3.dll、共享库与两份 deps/runtimeconfig 均存在。'
 
-$cliExe = Join-Path $publishDir 'DeskMouse.Cli.exe'
-$schemaText = (& $cliExe schema --json 2>&1 | Out-String)
-$schemaExit = $LASTEXITCODE
+foreach ($legacyFile in $forbiddenLegacyFiles) {
+    if (Test-Path -LiteralPath (Join-Path $publishDir $legacyFile)) {
+        throw "发布目录存在禁用的旧核/旧 CLI 残留文件：$legacyFile（v2.0.0 必须保持薄壳零旧核）。"
+    }
+}
+Write-Host ("发布清单校验通过：{0}" -f ($requiredPublishFiles -join '、'))
+Write-Host ("无旧核残留校验通过：未包含 {0}" -f ($forbiddenLegacyFiles -join '、'))
+
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $schemaText = (& $daemonPublishExe schema --json 2>&1 | Out-String)
+    $schemaExit = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $previousErrorAction
+}
 if ($schemaExit -ne 0) {
-    throw "合并发布目录中的 DeskMouse.Cli.exe schema --json 失败（退出码 $schemaExit）。"
+    throw "发布目录中的 desk-daemon.exe schema --json 失败（退出码 $schemaExit）。"
 }
 
 try {
     $schema = $schemaText | ConvertFrom-Json
 }
 catch {
-    throw "DeskMouse.Cli.exe schema --json 的输出不是合法 JSON：$($_.Exception.Message)"
+    throw "desk-daemon.exe schema --json 的输出不是合法 JSON：$($_.Exception.Message)"
 }
 
-if ($schema.tool -ne 'DeskMouse.Cli' -or $schema.version -ne '1.4.0') {
-    throw "DeskMouse.Cli.exe schema --json 返回了非预期内容（tool=$($schema.tool)，version=$($schema.version)）。"
+if ($schema.tool -ne 'desk-daemon' -or $schema.version -ne '2.0.0') {
+    throw "desk-daemon.exe schema --json 返回了非预期内容（tool=$($schema.tool)，version=$($schema.version)）。"
 }
 
 $commandCount = @($schema.commands).Count
-Write-Host "合并发布目录自检通过：DeskMouse.Cli.exe schema --json（tool=$($schema.tool)，version=$($schema.version)，commands=$commandCount）。"
+Write-Host "原生二进制自检通过：desk-daemon.exe schema --json（tool=$($schema.tool)，version=$($schema.version)，commands=$commandCount）。"
 
 Write-Host ''
 Write-Host "================ [5/6] 准备 WiX $WixVersion 与 Util 扩展 ================" -ForegroundColor Cyan
