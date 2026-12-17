@@ -1,0 +1,4 @@
+; 模块定义文件：由 WdfDriverStubUm.lib 导出的 UMDF 2.x 标准驱动入口点
+LIBRARY DeskMouseVhfHid.dll
+EXPORTS
+    FxDriverEntryUm
