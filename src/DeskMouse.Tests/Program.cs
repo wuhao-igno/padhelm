@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using DeskMouse.Core.Coexistence;
-using DeskMouse.Core.Companion;
 using DeskMouse.Core.Config;
 using DeskMouse.Core.Input;
 using DeskMouse.Core.Input.Vhf;
@@ -55,8 +54,7 @@ internal static class Program
             Run("HapticPendingSlots：CLICK_STRONG 优先级与 0x02 报文", TestHapticStrongPriority);
             Run("Schema v3：v1 链式迁移为 v3 并补齐默认绑定", TestV1ToV2Migration);
             Run("Schema v3：v2 配置无损迁移（空白 LT 补齐默认 / 自定义 LT 保留）", TestV2ToV3Migration);
-            Run("AudioHapticsConfig：默认序列化、深拷贝与校验", TestAudioHapticsConfig);
-            Run("AudioHapticsManager：防双开启动、SC_LIZARD_RESCUE=0 与优雅关闭", TestAudioHapticsManager);
+            Run("旧配置未知字段（遗留 audioHaptics）静默兼容", TestLegacyUnknownFieldsIgnored);
             Run("引擎释放原因：仅暂停/退出且 NoSteam 才恢复 Lizard Mode", TestEngineReleaseReasons);
             Run("输入后端抽象与 RuntimeStatus 诊断字段", TestInputBackendAbstraction);
             Run("HidUsageMap：全枚举覆盖与左右修饰位精准映射", TestHidUsageMap);
@@ -2359,7 +2357,7 @@ internal static class Program
     {
         var dir = NewTempDirectory("v2-migration");
 
-        // 1) 空白占位的 v2 配置：保留原有灵敏度、滚轮反转、Steam 模式、AudioHaptics 与基础 Bindings，同时补齐并启用默认 LT 组合键。
+        // 1) 空白占位的 v2 配置：保留原有灵敏度、滚轮反转、Steam 模式与基础 Bindings（静默忽略已移除的 audioHaptics），同时补齐并启用默认 LT 组合键。
         var pathBlankLt = Path.Combine(dir, "v2-blank-lt.json");
         File.WriteAllText(pathBlankLt, """
                                        {
@@ -2391,8 +2389,6 @@ internal static class Program
         Near(1850.0, resBlank.Config.MouseSensitivity, 0.0, "保留鼠标灵敏度");
         Equal(true, resBlank.Config.InvertVerticalScroll, "保留垂直滚轮反转");
         Equal(SteamCoexistenceMode.OffOnlyInGame, resBlank.Config.SteamCoexistenceMode, "保留 Steam 模式");
-        Equal(@"D:\Tools\MyAudioHaptics.exe", resBlank.Config.AudioHaptics.ExecutablePath, "保留 AudioHaptics 路径");
-        Equal(false, resBlank.Config.AudioHaptics.DisableLizardRescue, "保留 AudioHaptics.DisableLizardRescue");
         Equal(ActionBinding.Key(VirtualKeyCode.F14), resBlank.Config.Bindings["RightShoulder"], "保留基础 Bindings");
         Equal(true, resBlank.Config.LeftTriggerHold.Enabled, "空白占位 LT 自动启用");
         Equal(2, resBlank.Config.LeftTriggerHold.Bindings.Count, "空白占位 LT 自动补齐 2 条默认预设");
@@ -2460,142 +2456,26 @@ internal static class Program
         Equal(ActionBinding.Key(VirtualKeyCode.Tab), resCustomDisabled.Config.LeftTriggerHold.Bindings["West"], "保留 West=Tab");
     }
 
-    private static void TestAudioHapticsConfig()
+    private static void TestLegacyUnknownFieldsIgnored()
     {
-        var defaults = DefaultConfig.Create();
-        Equal(AudioHapticsConfig.DefaultExecutablePath, defaults.AudioHaptics.ExecutablePath, "AudioHaptics 默认路径正确");
-        Equal(true, defaults.AudioHaptics.DisableLizardRescue, "AudioHaptics.DisableLizardRescue 默认 true");
+        const string legacyJson = """
+                                  {
+                                    "schemaVersion": 3,
+                                    "mouseSensitivity": 1400,
+                                    "audioHaptics": {
+                                      "executablePath": "C:\\Tools\\legacy.exe",
+                                      "disableLizardRescue": true
+                                    },
+                                    "bindings": { "RightShoulder": "MouseButton: Left" }
+                                  }
+                                  """;
+        var loaded = ConfigJson.DeserializeConfig(legacyJson);
+        Assert(loaded is not null, "含遗留 audioHaptics 字段的配置可正常反序列化");
+        Equal(1400.0, loaded!.MouseSensitivity, "保留 mouseSensitivity");
+        Equal(0, ConfigValidator.Validate(loaded).Count, "校验通过");
 
-        // Clone 深拷贝：修改副本不影响原对象。
-        var cloned = defaults.Clone();
-        Assert(!ReferenceEquals(defaults.AudioHaptics, cloned.AudioHaptics), "AppConfig.Clone 应深拷贝 AudioHaptics");
-        cloned.AudioHaptics.ExecutablePath = @"D:\Custom\音频转震动.exe";
-        cloned.AudioHaptics.DisableLizardRescue = false;
-        Equal(AudioHapticsConfig.DefaultExecutablePath, defaults.AudioHaptics.ExecutablePath, "修改克隆路径不影响原配置");
-        Equal(true, defaults.AudioHaptics.DisableLizardRescue, "修改克隆开关不影响原配置");
-
-        // 旧版 v3 config.json 缺省 audioHaptics 时向后兼容，自动补全默认值。
-        const string legacyV2Json = """
-                                    {
-                                      "schemaVersion": 3,
-                                      "mouseSensitivity": 1400,
-                                      "bindings": { "RightShoulder": "MouseButton: Left" }
-                                    }
-                                    """;
-        var loaded = ConfigJson.DeserializeConfig(legacyV2Json);
-        Assert(loaded is not null && loaded.AudioHaptics is not null, "缺少 audioHaptics 的 v2 JSON 正常反序列化");
-        Equal(AudioHapticsConfig.DefaultExecutablePath, loaded!.AudioHaptics!.ExecutablePath, "缺省 audioHaptics 自动取默认路径");
-        Equal(true, loaded.AudioHaptics!.DisableLizardRescue, "缺省 audioHaptics.disableLizardRescue 自动取 true");
-        Equal(0, ConfigValidator.Validate(loaded).Count, "缺省 audioHaptics 的 v2 配置校验通过");
-
-        // 往返序列化。
-        var json = ConfigJson.SerializeConfig(cloned);
-        Assert(json.Contains("\"audioHaptics\"", StringComparison.Ordinal), "JSON 序列化含 camelCase audioHaptics");
-        var roundTrip = ConfigJson.DeserializeConfig(json);
-        Assert(roundTrip is not null, "含 audioHaptics 的配置往返解析成功");
-        Equal(@"D:\Custom\音频转震动.exe", roundTrip!.AudioHaptics.ExecutablePath, "往返保留 ExecutablePath");
-        Equal(false, roundTrip.AudioHaptics.DisableLizardRescue, "往返保留 DisableLizardRescue");
-
-        // ConfigValidator 校验：允许空字符串，拒绝控制字符/非法路径字符或 null。
-        var emptyPath = DefaultConfig.Create();
-        emptyPath.AudioHaptics.ExecutablePath = string.Empty;
-        Equal(0, ConfigValidator.Validate(emptyPath).Count, "允许 AudioHaptics.ExecutablePath 为空字符串");
-
-        var badControl = DefaultConfig.Create();
-        badControl.AudioHaptics.ExecutablePath = "C:\\Tools\\bad\npath.exe";
-        var controlErrors = ConfigValidator.Validate(badControl);
-        Assert(controlErrors.Count > 0 && controlErrors.Any(e => e.Contains("audioHaptics", StringComparison.OrdinalIgnoreCase)),
-            "含换行控制字符的 ExecutablePath 被 ConfigValidator 拒绝");
-
-        var badNull = DefaultConfig.Create();
-        badNull.AudioHaptics = null!;
-        var nullErrors = ConfigValidator.Validate(badNull);
-        Assert(nullErrors.Count > 0 && nullErrors.Any(e => e.Contains("audioHaptics", StringComparison.OrdinalIgnoreCase)),
-            "AudioHaptics 为 null 被 ConfigValidator 拒绝");
-    }
-
-    private static void TestAudioHapticsManager()
-    {
-        const string exePath = @"D:\MockApps\AudioHaptics\音频转震动.exe";
-        var ops = new FakeAudioHapticsProcessOps();
-        ops.ExistingFiles.Add(Path.GetFullPath(exePath));
-        ops.MatchingDirectories.Add(Path.GetDirectoryName(Path.GetFullPath(exePath))!);
-
-        var manager = new AudioHapticsManager(ops);
-        var config = new AudioHapticsConfig { ExecutablePath = exePath, DisableLizardRescue = true };
-
-        // 1) 未运行状态 + USBPcapSetup 温和提示检测。
-        var status1 = manager.GetStatus(config);
-        Equal(false, status1.IsRunning, "初始状态 IsRunning=false");
-        Equal(null, status1.Pid, "初始状态 Pid=null");
-        Equal(true, status1.FileExists, "文件存在标记为 true");
-        Equal(true, status1.HasAutoInstallUsbpcapWarning, "同目录存在 USBPcapSetup-*.exe 时提示 HasAutoInstallUsbpcapWarning=true");
-
-        // 2) 启动：检查 WorkingDirectory、SC_LIZARD_RESCUE=0 注入与存活确认。
-        ops.NextStartedPid = 4321;
-        ops.NextProcessAliveAfterStart = true;
-        var started = manager.Start(config);
-        Equal(true, started.IsRunning, "Start 后 IsRunning=true");
-        Equal(4321, started.Pid, "Start 返回新进程 PID 4321");
-        Equal(1, ops.StartedInfos.Count, "应精确调用一次 StartProcess");
-        Equal(Path.GetFullPath(exePath), ops.StartedInfos[0].FileName, "StartInfo.FileName 为规范化路径");
-        Equal(Path.GetDirectoryName(Path.GetFullPath(exePath)), ops.StartedInfos[0].WorkingDirectory, "WorkingDirectory 设为 exe 所在目录");
-        Equal(false, ops.StartedInfos[0].UseShellExecute, "修改环境变量必须 UseShellExecute=false");
-        Equal("0", ops.StartedInfos[0].Environment["SC_LIZARD_RESCUE"], "DisableLizardRescue=true 时自动注入 SC_LIZARD_RESCUE=0");
-
-        // 3) 防双开：已在运行时再次 Start 直接幂等返回，绝不二次拉起。
-        var doubleStart = manager.Start(config);
-        Equal(true, doubleStart.IsRunning, "防双开再次 Start 返回 IsRunning=true");
-        Equal(4321, doubleStart.Pid, "防双开返回已有 PID 4321");
-        Equal(1, ops.StartedInfos.Count, "防双开不得再次调用 StartProcess");
-
-        // 4) 优雅关闭：优先 CloseMainWindow() 并等 1500ms 退出，不调用 KillProcessTree。
-        ops.CloseMainWindowResult = true;
-        ops.WaitForExitOnStopResult = true;
-        var stoppedGraceful = manager.Stop(config);
-        Equal(false, stoppedGraceful.IsRunning, "优雅关闭后 IsRunning=false");
-        Equal(null, stoppedGraceful.Pid, "优雅关闭后 Pid=null");
-        Equal(1, ops.CloseWindowPids.Count, "优雅关闭调用了 TryCloseMainWindow");
-        Assert(ops.WaitForExitTimeouts.Contains(AudioHapticsManager.GracefulStopTimeoutMs), "优雅关闭等待 1500ms");
-        Equal(0, ops.KilledPids.Count, "1500ms 内退出时不强杀进程树");
-
-        // 5) 幂等关闭：未运行时再次 Stop 直接返回已停止。
-        var stopAgain = manager.Stop(config);
-        Equal(false, stopAgain.IsRunning, "未运行时 Stop 幂等返回 IsRunning=false");
-        Equal(0, ops.KilledPids.Count, "未运行时 Stop 不调用 Kill");
-
-        // 6) 关闭 DisableLizardRescue=false 启动，且超时后走 Kill(entireProcessTree: true) 兜底。
-        var configNoEnv = new AudioHapticsConfig { ExecutablePath = exePath, DisableLizardRescue = false };
-        ops.NextStartedPid = 5678;
-        ops.NextProcessAliveAfterStart = true;
-        var started2 = manager.Start(configNoEnv);
-        Equal(true, started2.IsRunning, "第二次启动成功");
-        Assert(!ops.StartedInfos[1].Environment.ContainsKey("SC_LIZARD_RESCUE"), "DisableLizardRescue=false 时不注入 SC_LIZARD_RESCUE");
-
-        ops.CloseMainWindowResult = true;
-        ops.WaitForExitOnStopResult = false;
-        var stoppedForced = manager.Stop(configNoEnv);
-        Equal(false, stoppedForced.IsRunning, "超时强杀后 IsRunning=false");
-        Assert(ops.KilledPids.Contains(5678), "优雅关闭超时后调用 KillProcessTree(5678)");
-        Assert(stoppedForced.Message.Contains("1500ms", StringComparison.Ordinal), "超时兜底消息提到 1500ms");
-
-        // 7) 路径缺失 / 空路径校验：不调用 StartProcess。
-        var startCountBefore = ops.StartedInfos.Count;
-        var missingStatus = manager.Start(new AudioHapticsConfig { ExecutablePath = @"D:\NotFound\音频转震动.exe" });
-        Equal(false, missingStatus.IsRunning, "路径不存在时 Start 返回 IsRunning=false");
-        Equal(false, missingStatus.FileExists, "路径不存在时 FileExists=false");
-        Equal(startCountBefore, ops.StartedInfos.Count, "路径不存在时不得拉起进程");
-
-        var emptyStatus = manager.GetStatus(new AudioHapticsConfig { ExecutablePath = string.Empty });
-        Equal(false, emptyStatus.IsRunning, "空路径 GetStatus IsRunning=false");
-        Equal(false, emptyStatus.FileExists, "空路径 FileExists=false");
-        Equal(false, emptyStatus.HasAutoInstallUsbpcapWarning, "空路径不报 USBPcap 警告");
-
-        // 8) 启动后立即退出：返回未运行。
-        ops.NextStartedPid = 9999;
-        ops.NextProcessAliveAfterStart = false;
-        var crashed = manager.Start(config);
-        Equal(false, crashed.IsRunning, "启动后立即退出时返回 IsRunning=false");
+        var serialized = ConfigJson.SerializeConfig(loaded);
+        Assert(!serialized.Contains("audioHaptics", StringComparison.OrdinalIgnoreCase), "重新序列化后不再输出已移除的 audioHaptics 字段");
     }
 
     private static void TestEngineReleaseReasons()
@@ -4059,87 +3939,6 @@ internal static class Program
             {
                 // 测试清理忽略。
             }
-        }
-    }
-
-    private sealed class FakeAudioHapticsProcessOps : IAudioHapticsProcessOps
-    {
-        public HashSet<string> ExistingFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> MatchingDirectories { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public List<ProcessStartInfo> StartedInfos { get; } = new();
-        public List<int> CloseWindowPids { get; } = new();
-        public List<int> WaitForExitTimeouts { get; } = new();
-        public List<int> KilledPids { get; } = new();
-
-        public int NextStartedPid { get; set; } = 1001;
-        public bool NextProcessAliveAfterStart { get; set; } = true;
-        public bool CloseMainWindowResult { get; set; } = true;
-        public bool WaitForExitOnStopResult { get; set; } = true;
-
-        private readonly Dictionary<int, AudioHapticsProcessInfo> _running = new();
-        private bool _justStarted;
-
-        public bool FileExists(string path) => ExistingFiles.Contains(path);
-
-        public bool HasMatchingFile(string directory, string searchPattern) => MatchingDirectories.Contains(directory);
-
-        public IReadOnlyList<AudioHapticsProcessInfo> FindMatchingProcesses(
-            string? normalizedExecutablePath, string defaultProcessName)
-        {
-            return _running.Values
-                .Where(p => (!string.IsNullOrWhiteSpace(normalizedExecutablePath)
-                             && string.Equals(p.ExecutablePath, normalizedExecutablePath, StringComparison.OrdinalIgnoreCase))
-                            || string.Equals(p.ProcessName, defaultProcessName, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(p => p.Pid)
-                .ToList();
-        }
-
-        public int StartProcess(ProcessStartInfo startInfo)
-        {
-            StartedInfos.Add(startInfo);
-            var pid = NextStartedPid;
-            _justStarted = true;
-            if (NextProcessAliveAfterStart)
-            {
-                _running[pid] = new AudioHapticsProcessInfo(
-                    pid,
-                    Path.GetFileNameWithoutExtension(startInfo.FileName),
-                    startInfo.FileName);
-            }
-
-            return pid;
-        }
-
-        public bool IsProcessAlive(int pid) => _running.ContainsKey(pid);
-
-        public bool TryCloseMainWindow(int pid)
-        {
-            CloseWindowPids.Add(pid);
-            return CloseMainWindowResult && _running.ContainsKey(pid);
-        }
-
-        public bool WaitForExit(int pid, int timeoutMs)
-        {
-            WaitForExitTimeouts.Add(timeoutMs);
-            if (_justStarted && timeoutMs == AudioHapticsManager.StartupConfirmTimeoutMs)
-            {
-                _justStarted = false;
-                return !NextProcessAliveAfterStart;
-            }
-
-            if (WaitForExitOnStopResult)
-            {
-                _running.Remove(pid);
-                return true;
-            }
-
-            return !_running.ContainsKey(pid);
-        }
-
-        public void KillProcessTree(int pid)
-        {
-            KilledPids.Add(pid);
-            _running.Remove(pid);
         }
     }
 }

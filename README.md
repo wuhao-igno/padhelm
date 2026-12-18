@@ -6,7 +6,7 @@
 
 程序采用**跨平台 Rust 原生核心 + 零 FFI 原生 UI 薄壳 + 自研 UMDF2 VHF 虚拟 HID 驱动**三层架构：
 
-- **desk-daemon.exe**（Rust 原生统一二进制，`core-rs/`，约 1.29 MB）：同时承担 125Hz 守护引擎（`daemon --control-stdin`）与完整 Agent CLI（`status` / `config` / `schema` / `sync-steam` / `autostart` / `audio-haptics` / `probe`），零 .NET 核心依赖；
+- **desk-daemon.exe**（Rust 原生统一二进制，`core-rs/`，约 1.29 MB）：同时承担 125Hz 守护引擎（`daemon --control-stdin`）与完整 Agent CLI（`status` / `config` / `schema` / `sync-steam` / `autostart` / `probe`），零 .NET 核心依赖；
 - **DeskMouse.exe**（WinUI 3 高权限托盘薄原生壳）：仅保留 Windows 界面与托盘，通过标准流 NDJSON（`DaemonProcessHost`）与 `--json` CLI（`DaemonCliClient`）零 FFI 托管和桥接 `desk-daemon.exe`；
 - **DeskMouse.VhfHid**（自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动）：暴露免 `TESTSIGNING` 虚拟键盘/鼠标/2D 滚轮设备，并由 `DeskMouse.VhfSetup.exe` 负责驱动安装与探针验收。
 
@@ -17,7 +17,6 @@
 >
 > 保留能力与历史基线（v1.1.0–v1.4.0）：
 > - 默认启用 **LT 组合键层（`leftTriggerHold`）**与 Schema v3 无损迁移（`LT + B = Backspace`、`LT + A = Space`）；
-> - **音频转震动驱动联动**（`AudioHapticsConfig` / `AudioHapticsManager`，注入 `SC_LIZARD_RESCUE=0` 与托盘勾选）；
 > - **左触摸板专注纯净 2D 滚轮** + **右触控板相对鼠标与 LRA 触觉反馈**（`0x82 HAPTIC_COMMAND`）；
 > - **Steam 按序列号布局巡检**（`configset_<serial>.vdf` + `413080\<serial>.vdf`）、`OffWhileSteam` / `OffOnlyInGame` / `Manual` 共存策略与 `mapped` / `blank` VDF 模板同步；
 > - **自研 UMDF2 VHF 复合虚拟 HID 驱动**（`LLKHF_INJECTED == 0` 穿透豆包输入法与 UAC 安全桌面，未安装时安全降级 `Win32SendInput`）；
@@ -36,7 +35,6 @@
 - **默认键位（12 条）**：`R1` 左键、`L1` 右键、`A` Enter、`B` Esc、`X` 右 Ctrl（唤醒豆包语音输入，按下/松开直通；
   v1.1.0 起标准键改用 `wVk=0 + wScan=硬件扫描码 + KEYEVENTF_SCANCODE`，Windows 才会把右 Ctrl 的 `WM_KEYDOWN.wParam` 派发为 `VK_CONTROL (0x11)`，TSF 输入法才识别）、
   `Y` 中键、十字键方向键、`RightTrackpadClick` 左键、`View`（双框视图键）切换 Win11 触摸键盘；其余按钮（`LeftTrackpadClick`、`L4/L5/R4/R5`、`Menu/Steam`、`L2Click/R2Click` 等）可在界面或用 CLI 动态绑定。
-- **音频转震动驱动联动（`AudioHapticsConfig` / `AudioHapticsManager`）**：默认指向 `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe`，支持 WinUI 卡片（状态显示、`GetOpenFileNameW` 浏览、保存路径、一键启停、`SC_LIZARD_RESCUE=0` 开关、同目录 `USBPcapSetup-*.exe` 温和提示）、托盘右键菜单「音频转震动」一键勾选切换，以及 CLI `audio-haptics status|start|stop`；启动防双开并注入 `SC_LIZARD_RESCUE=0`，关闭优先 `CloseMainWindow()` 等待最多 1500ms 再兜底强杀进程树。
 - **WinUI 3 托盘界面**：状态卡片、权限状态、当前手柄、Steam 状态、灵敏度与键位编辑、暂停/恢复、立即重载、
   Steam 模板预览与写入、最近 30 条运行日志。核心参数卡片新增「触控板震动反馈」开关与强度下拉框；
   滚轮反转标签改为「反转垂直滚轮（自然滚动：手指下滑内容下移）」/「反转水平滚轮方向」。
@@ -153,7 +151,7 @@
 - **Rust 原生工作区 `core-rs/`（v2.0.0 核心）**：
   - `desk-core`：纯跨平台核心库——`AppConfig` Schema v1→v2→v3 无损迁移与校验、`ConfigStore` 原子读写、`InputMapper` 状态机（右板相对鼠标、左板 2D 滚轮、LT 组合键迟滞层、RT 8 扇区轮盘状态机、Guide 组合键保护）、Triton `0x82`/`0x81` 与 Steam Deck Neptune `0xEA` LRA 触觉协议、VHF 报告封包与 `SteamWatcher` 共存状态机；
   - `desk-steamsync`：纯跨平台 Steam KV1 VDF 解析器、10 槽位 Mapped 模板生成、基于真实 `desktop_neptune.vdf` 的 Triton `blank` 与 Steam Deck `blank-deck`（仅保留 View 键唤起 SteamOS 软键盘）清零模板生成、`configset_<serial>.vdf` 与 `413080` 序列号布局只读巡检；
-  - `desk-platform-win`：Windows 平台适配层——`SDL3.dll` 动态加载后端、VHF 虚拟 HID IOCTL 客户端、Win32 `SendInput` 与 `ToggleTouchKeyboard` 降级注入、Triton HID 触觉/Lizard 恢复、Steam 进程/注册表探测、计划任务自启与音频转震动伴侣管理；
+  - `desk-platform-win`：Windows 平台适配层——`SDL3.dll` 动态加载后端、VHF 虚拟 HID IOCTL 客户端、Win32 `SendInput` 与 `ToggleTouchKeyboard` 降级注入、Triton HID 触觉/Lizard 恢复、Steam 进程/注册表探测与计划任务自启；
   - `desk-platform-linux`：Linux / SteamOS（Steam Deck）平台适配层——零外部 `.so` 依赖，被动读取 `/dev/hidrawX` 64 字节 Neptune `0x09` 原始报告、独立后台线程 `0xEA` LRA 触觉、`/dev/uinput` 复合虚拟鼠键（原生 Wayland / Xwayland 高分辨率 2D 滚轮）、基于 `/proc` + `gameprocess_log.txt` + `controller.txt` 的大屏幕/软键盘/游戏态自动礼让探测、以及绑定 `plasma-workspace.target` 的 `systemd --user` 桌面模式专属自启；
   - `desk-platform-mac`：macOS 平台适配层——动态 `dlopen("libSDL3.dylib")`（`SDL_HINT_MAC_BACKGROUND_APP=1` + `CFRunLoopRunInMode`）、独立后台线程 Triton `0x82` LRA 触觉、CoreGraphics `CGEventPost`（`*MouseDragged` 拖拽、像素级平滑 2D 滚轮、`kCGEventFlagsChanged` 独立修饰键）、`libproc` + `gameprocess_log.txt` Steam 探测、Accessibility / Input Monitoring 权限检测与用户态 `LaunchAgent` 自启；
   - `desk-daemon`：编译为单文件原生可执行文件（Windows `desk-daemon.exe` / Linux & macOS `desk-daemon`），提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 Agent CLI 命令/选项。
@@ -260,7 +258,6 @@ $cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 & $cli config set steamCoexistenceMode OffWhileSteam --json
 & $cli config set steamCoexistenceMode OffOnlyInGame --json
 & $cli config set autoStart true --json
-& $cli config set audioHaptics.disableLizardRescue true --json
 & $cli config set leftTriggerHold.enabled true --json
 & $cli config bind R1 "MouseButton: Left" --json
 & $cli config bind L1 "MouseButton: Right" --json
@@ -289,8 +286,6 @@ $cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 | `trackpadHapticsStrength` | enum | `Medium` | `Low`（轻柔，-6 dB）/ `Medium`（适中，-3 dB）/ `High`（明显，0 dB） |
 | `steamCoexistenceMode` | enum | `OffWhileSteam` | `OffWhileSteam`（开 Steam 即礼让）/ `OffOnlyInGame`（仅游戏时礼让，推荐配 Steam 桌面清零）/ `Manual`（仅手动） |
 | `autoStart` | boolean | `false` | 仅配置标记；真实的计划任务用 `autostart on/off` 或界面开关管理 |
-| `audioHaptics.executablePath` | string | `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe` | 音频转震动驱动路径（允许为空字符串表示未配置） |
-| `audioHaptics.disableLizardRescue` | boolean | `true` | 启动子进程时自动注入 `SC_LIZARD_RESCUE=0` |
 | `leftTriggerHold.enabled` | boolean | `true` | 是否启用左扳机（LT）组合键修饰层 |
 
 - `config bind <button> <action> [--layer base|leftTrigger]`：未传 `--layer` 时默认 `base`；传 `--layer leftTrigger` 时写入 `config.LeftTriggerHold.Bindings[canonicalButton]`，设为 `None` 时移除该条目使其回落基础层；`<action>` 合法格式：`MouseButton: Left` / `MouseButton: Right` / `MouseButton: Middle`、
@@ -334,7 +329,7 @@ $cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 ### 配置 schema v3 与扩展层
 
 `config.json` 的 `schemaVersion` 现为 **3**。读取 `schemaVersion == 1` 的旧配置时会按 `V1ToV2 → V2ToV3` 链式**无损迁移**并原子写回 v3；读取 `schemaVersion == 2` 时按 `V2ToV3` 无损迁移：
-保留所有灵敏度、反转滚轮、Steam 模式、触觉设置、`audioHaptics` 路径与已有按键绑定；若 `LeftTriggerHold` 为 `null` 或处于未启用且无绑定的默认占位状态，则自动补齐并启用默认 LT 组合键（`LT+B=Backspace`、`LT+A=Space`）；若用户此前已经自定义过 `LeftTriggerHold`（已启用或有绑定），则原样保留绝不覆盖。`schemaVersion > 3` 被拒绝（坏配置按原逻辑备份并回退默认）。
+保留所有灵敏度、反转滚轮、Steam 模式、触觉设置与已有按键绑定；若 `LeftTriggerHold` 为 `null` 或处于未启用且无绑定的默认占位状态，则自动补齐并启用默认 LT 组合键（`LT+B=Backspace`、`LT+A=Space`）；若用户此前已经自定义过 `LeftTriggerHold`（已启用或有绑定），则原样保留绝不覆盖。`schemaVersion > 3` 被拒绝（坏配置按原逻辑备份并回退默认）。
 
 ```jsonc
 {
@@ -366,20 +361,6 @@ $cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 
 可通过 WinUI 主界面「LT 组合键（按住左扳机）」卡片、CLI `config set leftTriggerHold.enabled` / `config bind ... --layer leftTrigger` 或直接编辑 `config.json` 管理 `leftTriggerHold`。
 `SystemAction: ToggleTouchKeyboard` 可直接用 `config bind <button> "SystemAction: ToggleTouchKeyboard"` 绑定到任意按钮。
-
-### 音频转震动驱动联动
-
-```powershell
-& $cli config set audioHaptics.executablePath "C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe" --json
-& $cli config set audioHaptics.disableLizardRescue true --json
-& $cli audio-haptics status --json
-& $cli audio-haptics start --json
-& $cli audio-haptics stop --json
-```
-
-- `audio-haptics status` 只读探测进程（按规范化路径或进程名 `音频转震动` 匹配）与同目录 `USBPcapSetup-*.exe` 存在性；
-- `audio-haptics start` 幂等防双开，校验文件存在并设置 `WorkingDirectory`，按 `disableLizardRescue` 注入 `SC_LIZARD_RESCUE=0`；
-- `audio-haptics stop` 优先调用 `CloseMainWindow()` 等最多 1500ms（让驱动清理 PCM），超时再强杀进程树。
 
 ### 计划任务自启
 

@@ -84,9 +84,6 @@ public sealed class AppConfig
     /// <summary>右扳机按住时打开的 8 扇区轮盘（Phase A 只有状态机与主机口子）；默认关闭。</summary>
     public RightTriggerHoldConfig RightTriggerHold { get; set; } = new();
 
-    /// <summary>音频转震动驱动联动配置（缺省自动初始化，保持 schema v2 向后兼容）。</summary>
-    public AudioHapticsConfig AudioHaptics { get; set; } = new();
-
     /// <summary>返回一份独立副本，修改副本不会影响原配置。</summary>
     public AppConfig Clone()
     {
@@ -105,7 +102,6 @@ public sealed class AppConfig
             Bindings = new Dictionary<string, ActionBinding>(Bindings ?? new Dictionary<string, ActionBinding>(), StringComparer.Ordinal),
             LeftTriggerHold = (LeftTriggerHold ?? new TriggerHoldLayerConfig()).Clone(),
             RightTriggerHold = (RightTriggerHold ?? new RightTriggerHoldConfig()).Clone(),
-            AudioHaptics = (AudioHaptics ?? new AudioHapticsConfig()).Clone(),
         };
     }
 

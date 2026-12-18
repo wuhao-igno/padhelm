@@ -9,8 +9,8 @@ use desk_core::clock::{
     format_utc_compact_ms, format_utc_iso8601, utc_millis_from_ymdhms, Clock, ManualClock,
 };
 use desk_core::config::{
-    ActionBinding, ActionKind, AppConfig, AudioHapticsConfig, ConfigStore, ConfigStoreError,
-    ConfigValidator, DefaultConfig, SteamCoexistenceMode, SystemActionType, TrackpadHapticStrength,
+    ActionBinding, ActionKind, AppConfig, ConfigStore, ConfigStoreError, ConfigValidator,
+    DefaultConfig, SteamCoexistenceMode, SystemActionType, TrackpadHapticStrength,
 };
 use desk_core::input::{
     ControllerButton, ControllerButtonCatalog, KeyNameCatalog, MouseButtonKind, VirtualKeyCode,
@@ -109,7 +109,7 @@ fn default_config_has_lt_enabled_with_east_backspace_and_south_space() {
 }
 
 #[test]
-fn default_config_has_audio_haptics_defaults_and_radial_disabled() {
+fn default_config_has_radial_disabled_and_valid() {
     let cfg = DefaultConfig::create();
     assert!(!cfg.right_trigger_hold.enabled);
     assert_eq!(cfg.right_trigger_hold.enter_threshold, 0.65);
@@ -119,12 +119,6 @@ fn default_config_has_audio_haptics_defaults_and_radial_disabled() {
     assert_eq!(cfg.right_trigger_hold.radial_menu.angular_hysteresis_degrees, 6.0);
     assert_eq!(cfg.right_trigger_hold.radial_menu.rotation_offset_degrees, 0.0);
     assert!(cfg.right_trigger_hold.radial_menu.items.is_empty());
-
-    assert_eq!(
-        cfg.audio_haptics.executable_path,
-        r"C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe"
-    );
-    assert!(cfg.audio_haptics.disable_lizard_rescue);
     assert!(ConfigValidator::is_valid(&cfg));
 }
 
@@ -324,11 +318,6 @@ fn missing_optional_fields_in_json_preserve_defaults() {
     let cfg = AppConfig::from_json_str(legacy_json).unwrap();
     assert!(cfg.trackpad_haptics_enabled);
     assert_eq!(cfg.trackpad_haptics_strength, TrackpadHapticStrength::Medium);
-    assert_eq!(
-        cfg.audio_haptics.executable_path,
-        AudioHapticsConfig::DEFAULT_EXECUTABLE_PATH
-    );
-    assert!(cfg.audio_haptics.disable_lizard_rescue);
     assert!(ConfigValidator::is_valid(&cfg));
 }
 
@@ -562,19 +551,25 @@ fn validator_rejects_invalid_trigger_hysteresis_and_radial_params() {
 }
 
 #[test]
-fn validator_rejects_control_chars_in_audio_haptics_path_but_allows_empty() {
-    let mut empty = DefaultConfig::create();
-    empty.audio_haptics.executable_path.clear();
-    assert!(ConfigValidator::is_valid(&empty));
-
-    let mut bad = DefaultConfig::create();
-    bad.audio_haptics.executable_path = "C:\\Tools\\bad\npath.exe".to_string();
-    assert!(!ConfigValidator::is_valid(&bad));
+fn legacy_unknown_fields_are_ignored_on_load() {
+    let legacy_json = r#"{
+        "schemaVersion": 3,
+        "mouseSensitivity": 1500,
+        "audioHaptics": {
+            "executablePath": "C:\\Tools\\legacy.exe",
+            "disableLizardRescue": true
+        },
+        "bindings": { "RightShoulder": "MouseButton: Left" }
+    }"#;
+    let cfg = AppConfig::from_json_str(legacy_json).unwrap();
+    assert_eq!(cfg.mouse_sensitivity, 1500.0);
+    assert!(ConfigValidator::is_valid(&cfg));
+    let serialized = cfg.to_json_pretty().unwrap();
+    assert!(!serialized.contains("audioHaptics"));
 }
 
 #[test]
 fn app_config_rejects_explicit_null_sections_in_v3() {
-    assert!(AppConfig::from_json_str(r#"{"schemaVersion":3,"audioHaptics":null}"#).is_err());
     assert!(AppConfig::from_json_str(r#"{"schemaVersion":3,"leftTriggerHold":null}"#).is_err());
     assert!(AppConfig::from_json_str(r#"{"schemaVersion":3,"bindings":null}"#).is_err());
 }

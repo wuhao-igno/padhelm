@@ -76,39 +76,8 @@ public static class ConfigValidator
 
         ValidateLeftTriggerHold(config.LeftTriggerHold, errors);
         ValidateRightTriggerHold(config.RightTriggerHold, errors);
-        ValidateAudioHaptics(config.AudioHaptics, errors);
 
         return errors;
-    }
-
-    private static void ValidateAudioHaptics(AudioHapticsConfig? audioHaptics, List<string> errors)
-    {
-        if (audioHaptics is null)
-        {
-            errors.Add("audioHaptics 不能为 null。");
-            return;
-        }
-
-        if (audioHaptics.ExecutablePath is null)
-        {
-            errors.Add("audioHaptics.executablePath 不能为 null（未配置请使用空字符串）。");
-            return;
-        }
-
-        if (audioHaptics.ExecutablePath.Length == 0)
-        {
-            return;
-        }
-
-        var invalidPathChars = Path.GetInvalidPathChars();
-        foreach (var ch in audioHaptics.ExecutablePath)
-        {
-            if (char.IsControl(ch) || Array.IndexOf(invalidPathChars, ch) >= 0)
-            {
-                errors.Add("audioHaptics.executablePath 包含非法控制字符或路径字符。");
-                break;
-            }
-        }
     }
 
     private static void ValidateLeftTriggerHold(TriggerHoldLayerConfig? layer, List<string> errors)

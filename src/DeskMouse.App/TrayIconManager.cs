@@ -61,7 +61,6 @@ public sealed class TrayIconManager : IDisposable
     private const uint CmdExit = 4;
     private const uint CmdToggleNaturalScroll = 5;
     private const uint CmdToggleTrackpadHaptics = 6;
-    private const uint CmdToggleAudioHaptics = 7;
 
     // ---- 图标加载 ----
     private const uint IMAGE_ICON = 1;
@@ -91,7 +90,6 @@ public sealed class TrayIconManager : IDisposable
     private readonly Action? _togglePauseRequested;
     private readonly Action? _toggleNaturalScrollRequested;
     private readonly Action? _toggleTrackpadHapticsRequested;
-    private readonly Action? _toggleAudioHapticsRequested;
     private readonly Action? _syncRequested;
     private readonly Action? _exitRequested;
     private readonly Action? _powerSuspend;
@@ -100,7 +98,6 @@ public sealed class TrayIconManager : IDisposable
     private readonly Func<bool>? _isPaused;
     private readonly Func<bool>? _isNaturalScrollEnabled;
     private readonly Func<bool>? _isTrackpadHapticsEnabled;
-    private readonly Func<bool>? _isAudioHapticsRunning;
     private readonly Action<string>? _log;
 
     private string _tip = "Steam Controller 桌面鼠 · 正在启动";
@@ -131,8 +128,6 @@ public sealed class TrayIconManager : IDisposable
         Action? toggleTrackpadHapticsRequested = null,
         Func<bool>? isNaturalScrollEnabled = null,
         Func<bool>? isTrackpadHapticsEnabled = null,
-        Action? toggleAudioHapticsRequested = null,
-        Func<bool>? isAudioHapticsRunning = null,
         Action<string>? log = null)
     {
         if (windowHandle == IntPtr.Zero)
@@ -145,13 +140,11 @@ public sealed class TrayIconManager : IDisposable
         _togglePauseRequested = togglePauseRequested;
         _toggleNaturalScrollRequested = toggleNaturalScrollRequested;
         _toggleTrackpadHapticsRequested = toggleTrackpadHapticsRequested;
-        _toggleAudioHapticsRequested = toggleAudioHapticsRequested;
         _syncRequested = syncRequested;
         _exitRequested = exitRequested;
         _isPaused = isPaused;
         _isNaturalScrollEnabled = isNaturalScrollEnabled;
         _isTrackpadHapticsEnabled = isTrackpadHapticsEnabled;
-        _isAudioHapticsRunning = isAudioHapticsRunning;
         _powerSuspend = powerSuspend;
         _powerResume = powerResume;
         _systemShutdownRequested = systemShutdownRequested;
@@ -474,22 +467,6 @@ public sealed class TrayIconManager : IDisposable
                 CmdToggleTrackpadHaptics,
                 "触控板震动反馈");
 
-            var audioHapticsRunning = false;
-            try
-            {
-                audioHapticsRunning = _isAudioHapticsRunning?.Invoke() ?? false;
-            }
-            catch
-            {
-                // 状态查询失败时按未勾选显示。
-            }
-
-            AppendMenuW(
-                menu,
-                MF_STRING | (audioHapticsRunning ? MF_CHECKED : 0u),
-                CmdToggleAudioHaptics,
-                "音频转震动");
-
             AppendMenuW(menu, MF_STRING, CmdSync, "同步配置到 Steam 模板");
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
             AppendMenuW(menu, MF_STRING, CmdExit, "退出程序");
@@ -525,9 +502,6 @@ public sealed class TrayIconManager : IDisposable
                 break;
             case CmdToggleTrackpadHaptics:
                 InvokeSafe(_toggleTrackpadHapticsRequested);
-                break;
-            case CmdToggleAudioHaptics:
-                InvokeSafe(_toggleAudioHapticsRequested);
                 break;
             case CmdSync:
                 InvokeSafe(_syncRequested);

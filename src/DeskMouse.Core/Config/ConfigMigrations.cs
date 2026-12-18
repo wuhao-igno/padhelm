@@ -16,7 +16,6 @@ public static class ConfigMigrations
         config.SchemaVersion = 2;
         config.LeftTriggerHold ??= new TriggerHoldLayerConfig();
         config.RightTriggerHold ??= new RightTriggerHoldConfig();
-        config.AudioHaptics ??= new AudioHapticsConfig();
 
         if (config.Bindings is not null)
         {
@@ -38,7 +37,6 @@ public static class ConfigMigrations
 
         config.SchemaVersion = 3;
         config.RightTriggerHold ??= new RightTriggerHoldConfig();
-        config.AudioHaptics ??= new AudioHapticsConfig();
 
         if (config.LeftTriggerHold is null
             || (!config.LeftTriggerHold.Enabled

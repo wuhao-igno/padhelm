@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using DeskMouse.Core.Coexistence;
-using DeskMouse.Core.Companion;
 using DeskMouse.Core.Config;
 using DeskMouse.Core.Input;
 using DeskMouse.Core.Input.Vhf;
@@ -95,22 +94,6 @@ public sealed class CliCommandRunner
             new[] { "true", "false" },
             "DeskMouse.Cli.exe config set autoStart true --json"),
         new(
-            "audioHaptics.executablePath",
-            "string",
-            "音频转震动驱动（音频转震动.exe）可执行文件路径；允许为空字符串表示未配置。",
-            AudioHapticsConfig.DefaultExecutablePath,
-            "不含控制字符或非法路径字符，允许为空字符串。",
-            null,
-            "DeskMouse.Cli.exe config set audioHaptics.executablePath \"C:\\\\User Apps\\\\Apps\\\\steam controller 音频控制驱动\\\\音频转震动.exe\" --json"),
-        new(
-            "audioHaptics.disableLizardRescue",
-            "boolean",
-            "启动音频转震动子进程时是否自动注入环境变量 SC_LIZARD_RESCUE=0，避免 8 秒兜底 0x81 干扰 Steam Input。",
-            true,
-            "true 或 false。",
-            new[] { "true", "false" },
-            "DeskMouse.Cli.exe config set audioHaptics.disableLizardRescue true --json"),
-        new(
             "leftTriggerHold.enabled",
             "boolean",
             "是否启用左扳机（LT）组合键修饰层（默认开启；含 LT+B=Backspace、LT+A=Space）。",
@@ -142,9 +125,6 @@ public sealed class CliCommandRunner
         new("autostart xml", "autostart xml [--exe <path>] [--json]", "打印 ScheduledTaskAutoStart.BuildTaskXml() 生成的 Task Scheduler XML。"),
         new("autostart on", "autostart on [--exe <path>] [--json]", "注册/启用提权开机自启计划任务（需要管理员权限）。"),
         new("autostart off", "autostart off [--exe <path>] [--json]", "删除/关闭开机自启计划任务（需要管理员权限）。"),
-        new("audio-haptics status", "audio-haptics status [--json]", "查询音频转震动驱动（音频转震动.exe）运行状态、文件存在性与同目录 USBPcapSetup 安装包提醒。"),
-        new("audio-haptics start", "audio-haptics start [--json]", "防双开启动音频转震动驱动，并按配置注入 SC_LIZARD_RESCUE=0。"),
-        new("audio-haptics stop", "audio-haptics stop [--json]", "优雅关闭音频转震动驱动（优先 CloseMainWindow 等 1500ms，超时再强制结束进程树）。"),
         new("probe", "probe [--seconds <n>] [--json]", "加载 SDL3 后端采样手柄（默认 2 秒，上限 30 秒），报告设备名、按下的按钮、原始 SDL 按钮编号（0..25）与左右触控板坐标/最大 pressure；结束后 Release + Dispose。"),
         new("help", "help [命令] | --help", "显示清晰的中文帮助。"),
     };
@@ -174,10 +154,6 @@ public sealed class CliCommandRunner
         "DeskMouse.Cli.exe autostart status --json",
         "DeskMouse.Cli.exe autostart xml --exe \"C:\\Program Files\\DeskMouse\\DeskMouse.exe\" --json",
         "DeskMouse.Cli.exe autostart on --exe \"C:\\Program Files\\DeskMouse\\DeskMouse.exe\" --json",
-        "DeskMouse.Cli.exe audio-haptics status --json",
-        "DeskMouse.Cli.exe audio-haptics start --json",
-        "DeskMouse.Cli.exe audio-haptics stop --json",
-        "DeskMouse.Cli.exe config set audioHaptics.disableLizardRescue true --json",
         "DeskMouse.Cli.exe config set leftTriggerHold.enabled true --json",
         "DeskMouse.Cli.exe config bind East \"Key: Back\" --layer leftTrigger --json",
         "DeskMouse.Cli.exe config bind South \"Key: Space\" --layer leftTrigger --json",
@@ -341,8 +317,6 @@ public sealed class CliCommandRunner
                 return RunSyncSteam(rest, options);
             case "autostart":
                 return RunAutoStart(rest, options);
-            case "audio-haptics":
-                return RunAudioHaptics(rest, options);
             case "probe":
                 return RunProbe(rest, options);
             default:
@@ -754,7 +728,7 @@ public sealed class CliCommandRunner
         }
 
         var rawValue = args[1].Trim();
-        if (rawValue.Length == 0 && !string.Equals(canonicalKey, "audioHaptics.executablePath", StringComparison.Ordinal))
+        if (rawValue.Length == 0)
         {
             throw new CliUsageException($"配置字段 {canonicalKey} 的值不能为空。", "invalid_config_value");
         }
@@ -868,31 +842,6 @@ public sealed class CliCommandRunner
                 {
                     var previous = config.AutoStart;
                     config.AutoStart = parsed;
-                    return previous;
-                };
-                break;
-            }
-            case "audioHaptics.executablePath":
-            {
-                newValue = rawValue;
-                apply = config =>
-                {
-                    config.AudioHaptics ??= new AudioHapticsConfig();
-                    var previous = config.AudioHaptics.ExecutablePath;
-                    config.AudioHaptics.ExecutablePath = rawValue;
-                    return previous;
-                };
-                break;
-            }
-            case "audioHaptics.disableLizardRescue":
-            {
-                var parsed = ParseBool(rawValue, canonicalKey);
-                newValue = parsed;
-                apply = config =>
-                {
-                    config.AudioHaptics ??= new AudioHapticsConfig();
-                    var previous = config.AudioHaptics.DisableLizardRescue;
-                    config.AudioHaptics.DisableLizardRescue = parsed;
                     return previous;
                 };
                 break;
@@ -1253,9 +1202,6 @@ public sealed class CliCommandRunner
         _stdout.WriteLine($"反转水平滚动（invertHorizontalScroll）：{FormatScalar(config.InvertHorizontalScroll)}");
         _stdout.WriteLine($"触控板震动反馈（trackpadHapticsEnabled）：{FormatScalar(config.TrackpadHapticsEnabled)}");
         _stdout.WriteLine($"触控板震动强度（trackpadHapticsStrength）：{config.TrackpadHapticsStrength}");
-        var audioHaptics = config.AudioHaptics ?? new AudioHapticsConfig();
-        _stdout.WriteLine($"音频转震动路径（audioHaptics.executablePath）：{(string.IsNullOrEmpty(audioHaptics.ExecutablePath) ? "（未配置）" : audioHaptics.ExecutablePath)}");
-        _stdout.WriteLine($"音频转震动禁止 Lizard 兜底（audioHaptics.disableLizardRescue）：{FormatScalar(audioHaptics.DisableLizardRescue)}");
         var leftLayer = config.LeftTriggerHold ?? new TriggerHoldLayerConfig();
         _stdout.WriteLine($"LT 组合键层（leftTriggerHold.enabled）：{FormatScalar(leftLayer.Enabled)}（有效绑定 {config.CountEffectiveLeftTriggerBindings()} 条）");
         _stdout.WriteLine($"有效绑定数：{config.CountEffectiveBindings()} / 总条目 {config.Bindings.Count}");
@@ -2049,99 +1995,6 @@ public sealed class CliCommandRunner
     }
 
     // ------------------------------------------------------------------
-    // audio-haptics
-    // ------------------------------------------------------------------
-
-    private int RunAudioHaptics(IReadOnlyList<string> rest, GlobalOptions options)
-    {
-        if (rest.Count == 0)
-        {
-            throw new CliUsageException(
-                "audio-haptics 需要子命令：status、start、stop。运行 DeskMouse.Cli.exe help audio-haptics 查看用法。",
-                "missing_subcommand");
-        }
-
-        var subcommand = rest[0].ToLowerInvariant();
-        var arguments = rest.Skip(1).ToList();
-
-        if (subcommand == "help")
-        {
-            _stdout.Write(BuildAudioHapticsHelp());
-            return 0;
-        }
-
-        if (subcommand is not ("status" or "start" or "stop"))
-        {
-            throw new CliUsageException(
-                $"未知的 audio-haptics 子命令“{rest[0]}”。合法子命令：status、start、stop。",
-                "unknown_command");
-        }
-
-        RejectExtraArguments(arguments, "audio-haptics " + subcommand);
-
-        var store = new ConfigStore(options.ConfigPath);
-        var config = LoadConfigForStatus(store.ConfigPath, out _, out var valid, out var loadError);
-        if (!valid && !string.IsNullOrWhiteSpace(loadError))
-        {
-            _stderr.WriteLine($"警告：当前配置文件校验未通过，audio-haptics 将按默认配置执行。原因：{loadError}");
-        }
-
-        var audioConfig = (config.AudioHaptics ?? new AudioHapticsConfig()).Clone();
-        AudioHapticsStatus status = subcommand switch
-        {
-            "status" => _deps.GetAudioHapticsStatus(audioConfig),
-            "start" => _deps.StartAudioHaptics(audioConfig),
-            _ => _deps.StopAudioHaptics(audioConfig),
-        };
-
-        if (subcommand == "start" && !status.IsRunning)
-        {
-            var errorCode = status.FileExists ? "audio_haptics_start_failed" : "audio_haptics_not_found";
-            throw new CliOperationException(status.Message, errorCode, 1);
-        }
-
-        if (subcommand == "stop" && status.IsRunning)
-        {
-            throw new CliOperationException(status.Message, "audio_haptics_stop_failed", 1);
-        }
-
-        if (_json)
-        {
-            WriteJson(new Dictionary<string, object?>
-            {
-                ["ok"] = true,
-                ["command"] = "audio-haptics " + subcommand,
-                ["isRunning"] = status.IsRunning,
-                ["pid"] = status.Pid,
-                ["executablePath"] = status.ExecutablePath,
-                ["fileExists"] = status.FileExists,
-                ["hasAutoInstallUsbpcapWarning"] = status.HasAutoInstallUsbpcapWarning,
-                ["disableLizardRescue"] = audioConfig.DisableLizardRescue,
-                ["message"] = status.Message,
-                ["configPath"] = store.ConfigPath,
-            });
-        }
-        else
-        {
-            var stateText = status.IsRunning
-                ? (status.Pid is int pid ? $"运行中（PID {pid}）" : "运行中")
-                : (status.FileExists ? "已停止" : "未找到程序");
-            _stdout.WriteLine($"音频转震动状态：{stateText}");
-            _stdout.WriteLine($"可执行文件路径：{(string.IsNullOrEmpty(status.ExecutablePath) ? "（未配置）" : status.ExecutablePath)}");
-            _stdout.WriteLine($"文件存在：{(status.FileExists ? "是" : "否")}");
-            _stdout.WriteLine($"注入 SC_LIZARD_RESCUE=0：{(audioConfig.DisableLizardRescue ? "是" : "否")}");
-            if (status.HasAutoInstallUsbpcapWarning)
-            {
-                _stdout.WriteLine("提示：同目录存在 USBPcapSetup-*.exe；若无需原生 USB 接管建议移走，并推荐使用「SC触觉反馈纯净模式」预设。");
-            }
-
-            _stdout.WriteLine($"说明：{status.Message}");
-        }
-
-        return 0;
-    }
-
-    // ------------------------------------------------------------------
     // probe
     // ------------------------------------------------------------------
 
@@ -2409,11 +2262,6 @@ public sealed class CliCommandRunner
             return BuildAutoStartHelp();
         }
 
-        if (first == "audio-haptics")
-        {
-            return BuildAudioHapticsHelp();
-        }
-
         var single = CommandInfos.FirstOrDefault(info => info.Name.Equals(topics[0], StringComparison.OrdinalIgnoreCase));
         if (single is not null)
         {
@@ -2548,24 +2396,6 @@ public sealed class CliCommandRunner
         builder.AppendLine("说明：--exe 省略时默认使用与 DeskMouse.Cli.exe 同目录的 DeskMouse.exe。");
         builder.AppendLine("      status 与 xml 只读、不需要管理员权限；on/off 需要管理员权限，非管理员会得到中文权限提示并以非零退出码结束，不会做任何更改。");
         builder.AppendLine("      xml 输出包含 LogonTrigger、HighestAvailable、Administrators 组 SID S-1-5-32-544 与 --minimized 参数。");
-        return builder.ToString();
-    }
-
-    private static string BuildAudioHapticsHelp()
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine("audio-haptics 子命令（音频转震动.exe 联动管理）：");
-        builder.AppendLine();
-        foreach (var info in CommandInfos.Where(info => info.Name.StartsWith("audio-haptics ", StringComparison.Ordinal)))
-        {
-            builder.AppendLine($"  {info.Usage}");
-            builder.AppendLine($"      {info.Description}");
-        }
-
-        builder.AppendLine();
-        builder.AppendLine("相关配置字段（config set）：");
-        builder.AppendLine("  audioHaptics.executablePath      可执行文件路径（允许为空字符串表示未配置）");
-        builder.AppendLine("  audioHaptics.disableLizardRescue 启动子进程时注入 SC_LIZARD_RESCUE=0（默认 true）");
         return builder.ToString();
     }
 

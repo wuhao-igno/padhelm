@@ -9,9 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use desk_core::coexistence::{SteamProbeResult, SteamState};
-use desk_core::config::{
-    ActionBinding, AudioHapticsConfig, ConfigStore, RadialMenuItem,
-};
+use desk_core::config::{ActionBinding, ConfigStore, RadialMenuItem};
 use desk_core::input::vhf::VhfVersionInfo;
 use desk_core::input::{IRadialMenuHost, InputBackendKind, TouchpadState, VirtualKeyCode};
 use desk_core::runtime::{RuntimeState, RuntimeStatus, RuntimeStatusStore};
@@ -24,8 +22,7 @@ use desk_daemon::control::{
 };
 use desk_daemon::daemon::{ConfigFileWatcher, DaemonOptions};
 use desk_daemon::platform::{
-    build_autostart_xml, AudioHapticsStatus, ControllerProbeResult, VhfInterfaceProbeResult,
-    AUTOSTART_TASK_NAME,
+    build_autostart_xml, ControllerProbeResult, VhfInterfaceProbeResult, AUTOSTART_TASK_NAME,
 };
 use desk_steamsync::SteamRegistryHint;
 use serde_json::Value;
@@ -71,7 +68,6 @@ struct MockCliEnv {
     autostart_enabled: RefCell<bool>,
     is_admin: bool,
     default_exe: PathBuf,
-    audio_status: RefCell<AudioHapticsStatus>,
     probe_result: ControllerProbeResult,
 }
 
@@ -92,14 +88,6 @@ impl Default for MockCliEnv {
             autostart_enabled: RefCell::new(false),
             is_admin: false,
             default_exe: PathBuf::from(r"C:\DeskMouse\desk-daemon.exe"),
-            audio_status: RefCell::new(AudioHapticsStatus {
-                is_running: false,
-                pid: None,
-                executable_path: String::new(),
-                file_exists: false,
-                has_auto_install_usbpcap_warning: false,
-                message: "未配置音频转震动程序路径。".to_string(),
-            }),
             probe_result: ControllerProbeResult {
                 seconds: 0.02,
                 poll_count: 1,
@@ -160,30 +148,6 @@ impl CliEnv for MockCliEnv {
         Ok(self.default_exe.clone())
     }
 
-    fn get_audio_haptics_status(&self, _config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        self.audio_status.borrow().clone()
-    }
-
-    fn start_audio_haptics(&self, _config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        let mut st = self.audio_status.borrow().clone();
-        if st.file_exists {
-            st.is_running = true;
-            st.pid = Some(9999);
-            st.message = "音频转震动已启动（PID 9999）。".to_string();
-        }
-        *self.audio_status.borrow_mut() = st.clone();
-        st
-    }
-
-    fn stop_audio_haptics(&self, _config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        let mut st = self.audio_status.borrow().clone();
-        st.is_running = false;
-        st.pid = None;
-        st.message = "已优雅关闭音频转震动。".to_string();
-        *self.audio_status.borrow_mut() = st.clone();
-        st
-    }
-
     fn probe_controllers(&self, _seconds: f64) -> ControllerProbeResult {
         self.probe_result.clone()
     }
@@ -228,7 +192,7 @@ fn cli_schema_reports_desk_daemon_v2_and_control_protocol() {
     assert_eq!(v["version"], TOOL_VERSION);
     assert_eq!(v["tool"], "desk-daemon");
     assert_eq!(v["version"], "2.0.0");
-    assert!(v["configFieldNames"].as_array().unwrap().len() >= 12);
+    assert!(v["configFieldNames"].as_array().unwrap().len() >= 10);
     assert!(v["commands"]
         .as_array()
         .unwrap()
@@ -269,7 +233,7 @@ fn cli_config_full_lifecycle_set_all_fields_bind_and_reset() {
     assert_eq!(cfg["schemaVersion"], 3);
     assert_eq!(cfg["leftTriggerHold"]["enabled"], true);
 
-    // 测试全部 12 个 config set 字段
+    // 测试全部 10 个 config set 字段
     let cases: &[(&str, &str, Value)] = &[
         ("mouseSensitivity", "1500", serde_json::json!(1500.0)),
         ("mouseDeadzone", "0.002", serde_json::json!(0.002)),
@@ -280,8 +244,6 @@ fn cli_config_full_lifecycle_set_all_fields_bind_and_reset() {
         ("trackpadHapticsStrength", "High", serde_json::json!("High")),
         ("steamCoexistenceMode", "OffOnlyInGame", serde_json::json!("OffOnlyInGame")),
         ("autoStart", "true", serde_json::json!(true)),
-        ("audioHaptics.executablePath", "", serde_json::json!("")),
-        ("audioHaptics.disableLizardRescue", "false", serde_json::json!(false)),
         ("leftTriggerHold.enabled", "false", serde_json::json!(false)),
     ];
 
@@ -531,7 +493,7 @@ fn cli_status_detects_missing_stale_live_and_corrupt_status_files() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. sync-steam --dry-run / autostart / audio-haptics / probe 测试
+// 4. sync-steam --dry-run / autostart / probe 测试
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -609,24 +571,9 @@ fn cli_sync_steam_dry_run_and_config_sync_adapter_work() {
 }
 
 #[test]
-fn cli_autostart_audio_haptics_and_probe_json_contracts() {
-    let temp = TempDirGuard::new("cli-other");
-    let cfg_path = temp.path().join("config.json");
-    let cfg_str = cfg_path.to_string_lossy().into_owned();
-    let exe_path = temp.path().join("音频转震动.exe");
-    fs::write(&exe_path, b"stub").unwrap();
-    fs::write(temp.path().join("USBPcapSetup-1.5.4.0.exe"), b"stub").unwrap();
-
+fn cli_autostart_and_probe_json_contracts() {
     let env = MockCliEnv {
         is_admin: false,
-        audio_status: RefCell::new(AudioHapticsStatus {
-            is_running: false,
-            pid: None,
-            executable_path: exe_path.to_string_lossy().into_owned(),
-            file_exists: true,
-            has_auto_install_usbpcap_warning: true,
-            message: "音频转震动已停止。".to_string(),
-        }),
         ..Default::default()
     };
 
@@ -664,18 +611,6 @@ fn cli_autostart_audio_haptics_and_probe_json_contracts() {
     let denied = parse_json(&out);
     assert_eq!(denied["ok"], false);
     assert_eq!(denied["errorCode"], "permission_denied");
-
-    // audio-haptics status
-    let (code, out, _) = run_cli(
-        &env,
-        &["audio-haptics", "status", "--config", &cfg_str, "--json"],
-    );
-    assert_eq!(code, 0);
-    let ah = parse_json(&out);
-    assert_eq!(ah["ok"], true);
-    assert_eq!(ah["isRunning"], false);
-    assert_eq!(ah["fileExists"], true);
-    assert_eq!(ah["hasAutoInstallUsbpcapWarning"], true);
 
     // probe
     let (code, out, _) = run_cli(&env, &["probe", "--seconds", "0.02", "--json"]);

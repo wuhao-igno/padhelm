@@ -108,7 +108,6 @@ public sealed partial class MainWindow : Window
     private DaemonAppConfig _uiConfig = DaemonAppConfig.CreateDefaultPlaceholder();
     private string? _configSignature;
     private DaemonRuntimeStatus? _latestStatus;
-    private DaemonAudioHapticsStatusResponse? _latestAudioHapticsStatus;
 
     private DaemonRuntimeState? _lastLoggedState;
     private string _lastLoggedMessage = string.Empty;
@@ -130,9 +129,6 @@ public sealed partial class MainWindow : Window
     private bool? _steamLayoutIsBlank;
     private bool _blankLayoutCheckRunning;
     private bool _blankLayoutCheckQueued;
-    private bool _audioHapticsBusy;
-    private bool _audioHapticsRefreshRunning;
-    private int _pollTickCounter;
 
     private bool _userPaused;
     private bool _pausedByPowerSuspend;
@@ -224,8 +220,6 @@ public sealed partial class MainWindow : Window
                 isPaused: IsPausedForTray,
                 isNaturalScrollEnabled: () => _uiConfig.InvertVerticalScroll,
                 isTrackpadHapticsEnabled: () => _uiConfig.TrackpadHapticsEnabled,
-                toggleAudioHapticsRequested: () => _dispatcherQueue.TryEnqueue(() => _ = ToggleAudioHapticsFromTrayAsync()),
-                isAudioHapticsRunning: () => _latestAudioHapticsStatus?.IsRunning ?? false,
                 powerSuspend: () => _dispatcherQueue.TryEnqueue(() => _ = HandlePowerSuspendAsync()),
                 powerResume: () => _dispatcherQueue.TryEnqueue(() => _ = HandlePowerResumeAsync()),
                 systemShutdownRequested: HandleSystemShutdown,
@@ -307,8 +301,7 @@ public sealed partial class MainWindow : Window
 
         await Task.WhenAll(
             InitializeAutoStartStateAsync(),
-            RefreshBlankLayoutHintAsync(),
-            RefreshAudioHapticsStatusAsync());
+            RefreshBlankLayoutHintAsync());
     }
 
     // ------------------------------------------------------------------
@@ -862,14 +855,6 @@ public sealed partial class MainWindow : Window
             {
                 PopulateBindingCombo(slot, GetBindingFromMap(leftLayer.Bindings, slot.CanonicalButton));
             }
-
-            var audioHaptics = config.AudioHaptics ?? new DaemonAudioHapticsConfig();
-            if (AudioHapticsPathTextBox.FocusState == FocusState.Unfocused)
-            {
-                AudioHapticsPathTextBox.Text = audioHaptics.ExecutablePath ?? string.Empty;
-            }
-
-            AudioHapticsDisableLizardRescueCheckBox.IsChecked = audioHaptics.DisableLizardRescue;
         }
         finally
         {
@@ -919,13 +904,6 @@ public sealed partial class MainWindow : Window
         }
 
         _ = RefreshFromExternalConfigIfChangedAsync();
-
-        _pollTickCounter++;
-        // 窗口可见时每次刷新音频转震动状态；最小化到托盘时每 3 次（约 4.5s）刷新一次以保持托盘菜单勾选准确。
-        if (AppWindow.IsVisible || _pollTickCounter % 3 == 0)
-        {
-            _ = RefreshAudioHapticsStatusAsync();
-        }
     }
 
     /// <summary>
@@ -974,7 +952,6 @@ public sealed partial class MainWindow : Window
 
             AppendLog("检测到外部配置修改，界面已刷新并热重载守护核心。");
             _ = RefreshBlankLayoutHintAsync();
-            _ = RefreshAudioHapticsStatusAsync();
         }
         catch (Exception ex)
         {
@@ -2466,383 +2443,6 @@ public sealed partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------------
-    // 音频转震动驱动联动（通过 desk-daemon.exe audio-haptics --json）
-    // ------------------------------------------------------------------
-
-    private async Task RefreshAudioHapticsStatusAsync(bool logResult = false)
-    {
-        if (_exiting || _audioHapticsRefreshRunning)
-        {
-            return;
-        }
-
-        _audioHapticsRefreshRunning = true;
-        try
-        {
-            var status = await _cliClient.GetAudioHapticsStatusAsync();
-            if (_exiting)
-            {
-                return;
-            }
-
-            _latestAudioHapticsStatus = status;
-            ApplyAudioHapticsStatusUi(status);
-            if (logResult)
-            {
-                AppendLog("音频转震动状态：" + status.Message);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!_exiting && logResult)
-            {
-                AppendLog("刷新音频转震动状态失败：" + ex.Message);
-            }
-        }
-        finally
-        {
-            _audioHapticsRefreshRunning = false;
-        }
-    }
-
-    private void ApplyAudioHapticsStatusUi(DaemonAudioHapticsStatusResponse status)
-    {
-        if (status.IsRunning)
-        {
-            AudioHapticsStatusText.Text = status.Pid is int pid
-                ? $"运行中 (PID {pid})"
-                : "运行中";
-            AudioHapticsStatusBadge.Background = new SolidColorBrush(Color.FromArgb(255, 22, 163, 74));
-            AudioHapticsStatusText.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
-        }
-        else if (!status.FileExists)
-        {
-            AudioHapticsStatusText.Text = "未找到程序";
-            AudioHapticsStatusBadge.Background = new SolidColorBrush(Color.FromArgb(255, 217, 119, 6));
-            AudioHapticsStatusText.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
-        }
-        else
-        {
-            AudioHapticsStatusText.Text = "已停止";
-            AudioHapticsStatusBadge.Background = new SolidColorBrush(Color.FromArgb(255, 100, 116, 139));
-            AudioHapticsStatusText.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
-        }
-
-        AudioHapticsUsbpcapBar.IsOpen = status.HasAutoInstallUsbpcapWarning;
-        AudioHapticsMessageText.Text = status.Message;
-
-        StartAudioHapticsButton.IsEnabled = !_audioHapticsBusy && !status.IsRunning;
-        StopAudioHapticsButton.IsEnabled = !_audioHapticsBusy && status.IsRunning;
-        RefreshAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        BrowseAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        SaveAudioHapticsPathButton.IsEnabled = !_audioHapticsBusy;
-    }
-
-    private async void BrowseAudioHapticsButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        var selected = PickExecutableWithWin32Dialog(AudioHapticsPathTextBox.Text);
-        if (string.IsNullOrWhiteSpace(selected))
-        {
-            return;
-        }
-
-        AudioHapticsPathTextBox.Text = selected;
-        var saved = await SaveConfigFieldsAsync(
-            new[] { ("audioHaptics.executablePath", selected) },
-            "已选择并保存音频转震动路径：" + selected,
-            notifyReload: false);
-        if (saved)
-        {
-            _ = RefreshAudioHapticsStatusAsync();
-        }
-    }
-
-    private async void SaveAudioHapticsPathButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        var path = (AudioHapticsPathTextBox.Text ?? string.Empty).Trim();
-        AudioHapticsPathTextBox.Text = path;
-        var saved = await SaveConfigFieldsAsync(
-            new[] { ("audioHaptics.executablePath", path) },
-            path.Length == 0
-                ? "已清空音频转震动路径配置。"
-                : "已保存音频转震动路径：" + path,
-            notifyReload: false);
-        if (saved)
-        {
-            ShowNotice(InfoBarSeverity.Success, "音频转震动路径已保存", path.Length == 0 ? "已清空路径。" : path);
-            _ = RefreshAudioHapticsStatusAsync();
-        }
-    }
-
-    private async void AudioHapticsDisableLizardRescueCheckBox_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_suppressConfigEvents || _exiting)
-        {
-            return;
-        }
-
-        var enabled = AudioHapticsDisableLizardRescueCheckBox.IsChecked == true;
-        var saved = await SaveConfigFieldsAsync(
-            new[] { ("audioHaptics.disableLizardRescue", enabled ? "true" : "false") },
-            enabled
-                ? "已开启 SC_LIZARD_RESCUE=0 注入（避免 8 秒兜底干扰 Steam Input）。"
-                : "已关闭 SC_LIZARD_RESCUE=0 注入。",
-            notifyReload: false);
-        if (!saved)
-        {
-            ApplyConfigToUi(_uiConfig);
-        }
-    }
-
-    private async void StartAudioHapticsButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        var pathText = (AudioHapticsPathTextBox.Text ?? string.Empty).Trim();
-        var currentSaved = _uiConfig.AudioHaptics?.ExecutablePath ?? string.Empty;
-        if (!string.Equals(pathText, currentSaved, StringComparison.Ordinal))
-        {
-            var saved = await SaveConfigFieldsAsync(
-                new[] { ("audioHaptics.executablePath", pathText) },
-                pathText.Length == 0
-                    ? "已保存音频转震动路径（空）。"
-                    : "已保存音频转震动路径：" + pathText,
-                notifyReload: false);
-            if (!saved)
-            {
-                return;
-            }
-        }
-
-        await ExecuteAudioHapticsActionAsync(start: true, fromTray: false);
-    }
-
-    private async void StopAudioHapticsButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        await ExecuteAudioHapticsActionAsync(start: false, fromTray: false);
-    }
-
-    private void RefreshAudioHapticsButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        _ = RefreshAudioHapticsStatusAsync(logResult: true);
-    }
-
-    private async Task ToggleAudioHapticsFromTrayAsync()
-    {
-        if (_exiting || _audioHapticsBusy)
-        {
-            return;
-        }
-
-        try
-        {
-            var current = await _cliClient.GetAudioHapticsStatusAsync();
-            if (_exiting)
-            {
-                return;
-            }
-
-            _latestAudioHapticsStatus = current;
-            await ExecuteAudioHapticsActionAsync(start: !current.IsRunning, fromTray: true);
-        }
-        catch (Exception ex)
-        {
-            if (!_exiting)
-            {
-                AppendLog("托盘切换音频转震动失败：" + ex.Message);
-            }
-        }
-    }
-
-    private async Task ExecuteAudioHapticsActionAsync(bool start, bool fromTray)
-    {
-        _audioHapticsBusy = true;
-        UpdateAudioHapticsBusyState();
-        try
-        {
-            var result = start
-                ? await _cliClient.StartAudioHapticsAsync()
-                : await _cliClient.StopAudioHapticsAsync();
-            if (_exiting)
-            {
-                return;
-            }
-
-            _latestAudioHapticsStatus = result;
-            ApplyAudioHapticsStatusUi(result);
-            var prefix = fromTray ? "托盘 · " : string.Empty;
-            AppendLog(prefix + result.Message);
-
-            if (start && !result.IsRunning)
-            {
-                ShowNotice(InfoBarSeverity.Warning, "无法启动音频转震动", result.Message);
-            }
-            else if (!start && result.IsRunning)
-            {
-                ShowNotice(InfoBarSeverity.Warning, "关闭音频转震动未完成", result.Message);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!_exiting)
-            {
-                AppendLog((start ? "启动" : "关闭") + "音频转震动失败：" + ex.Message);
-                ShowNotice(InfoBarSeverity.Error, "音频转震动操作失败", ex.Message);
-                _ = RefreshAudioHapticsStatusAsync();
-            }
-        }
-        finally
-        {
-            _audioHapticsBusy = false;
-            UpdateAudioHapticsBusyState();
-        }
-    }
-
-    private void UpdateAudioHapticsBusyState()
-    {
-        if (_latestAudioHapticsStatus is not null)
-        {
-            ApplyAudioHapticsStatusUi(_latestAudioHapticsStatus);
-            return;
-        }
-
-        StartAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        StopAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        RefreshAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        BrowseAudioHapticsButton.IsEnabled = !_audioHapticsBusy;
-        SaveAudioHapticsPathButton.IsEnabled = !_audioHapticsBusy;
-    }
-
-    private string? PickExecutableWithWin32Dialog(string? currentPath)
-    {
-        const int maxFileChars = 32768;
-        const int OfnReadOnlyHide = 0x00000004;
-        const int OfnNoChangeDir = 0x00000008;
-        const int OfnPathMustExist = 0x00000800;
-        const int OfnFileMustExist = 0x00001000;
-        const int OfnExplorer = 0x00080000;
-
-        var filterChars = "可执行文件 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0\0".ToCharArray();
-        var titleChars = "选择音频转震动驱动可执行文件\0".ToCharArray();
-
-        string? initialDir = null;
-        var initialFileName = string.Empty;
-        if (!string.IsNullOrWhiteSpace(currentPath))
-        {
-            try
-            {
-                var full = Path.GetFullPath(currentPath.Trim());
-                var dir = Path.GetDirectoryName(full);
-                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
-                {
-                    initialDir = dir;
-                }
-
-                initialFileName = Path.GetFileName(full);
-            }
-            catch
-            {
-                // 当前文本框不是合法路径时忽略初始目录。
-            }
-        }
-
-        var filePtr = IntPtr.Zero;
-        var filterPtr = IntPtr.Zero;
-        var titlePtr = IntPtr.Zero;
-        var initialDirPtr = IntPtr.Zero;
-
-        try
-        {
-            filePtr = Marshal.AllocHGlobal(maxFileChars * sizeof(char));
-            var zeroInit = new char[maxFileChars];
-            if (!string.IsNullOrEmpty(initialFileName) && initialFileName.Length < maxFileChars - 1)
-            {
-                initialFileName.CopyTo(0, zeroInit, 0, initialFileName.Length);
-            }
-
-            Marshal.Copy(zeroInit, 0, filePtr, maxFileChars);
-
-            filterPtr = Marshal.AllocHGlobal(filterChars.Length * sizeof(char));
-            Marshal.Copy(filterChars, 0, filterPtr, filterChars.Length);
-
-            titlePtr = Marshal.AllocHGlobal(titleChars.Length * sizeof(char));
-            Marshal.Copy(titleChars, 0, titlePtr, titleChars.Length);
-
-            if (!string.IsNullOrEmpty(initialDir))
-            {
-                var dirChars = (initialDir + "\0").ToCharArray();
-                initialDirPtr = Marshal.AllocHGlobal(dirChars.Length * sizeof(char));
-                Marshal.Copy(dirChars, 0, initialDirPtr, dirChars.Length);
-            }
-
-            var ofn = new OPENFILENAMEW
-            {
-                lStructSize = Marshal.SizeOf<OPENFILENAMEW>(),
-                hwndOwner = WinRT.Interop.WindowNative.GetWindowHandle(this),
-                lpstrFilter = filterPtr,
-                nFilterIndex = 1,
-                lpstrFile = filePtr,
-                nMaxFile = maxFileChars,
-                lpstrInitialDir = initialDirPtr,
-                lpstrTitle = titlePtr,
-                Flags = OfnFileMustExist | OfnPathMustExist | OfnNoChangeDir | OfnExplorer | OfnReadOnlyHide,
-            };
-
-            if (GetOpenFileNameW(ref ofn))
-            {
-                return Marshal.PtrToStringUni(filePtr);
-            }
-
-            return null;
-        }
-        finally
-        {
-            if (filePtr != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(filePtr);
-            }
-
-            if (filterPtr != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(filterPtr);
-            }
-
-            if (titlePtr != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(titlePtr);
-            }
-
-            if (initialDirPtr != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(initialDirPtr);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
     // 小工具
     // ------------------------------------------------------------------
 
@@ -2911,38 +2511,6 @@ public sealed partial class MainWindow : Window
 
         public string Label { get; }
     }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct OPENFILENAMEW
-    {
-        public int lStructSize;
-        public IntPtr hwndOwner;
-        public IntPtr hInstance;
-        public IntPtr lpstrFilter;
-        public IntPtr lpstrCustomFilter;
-        public int nMaxCustFilter;
-        public int nFilterIndex;
-        public IntPtr lpstrFile;
-        public int nMaxFile;
-        public IntPtr lpstrFileTitle;
-        public int nMaxFileTitle;
-        public IntPtr lpstrInitialDir;
-        public IntPtr lpstrTitle;
-        public int Flags;
-        public short nFileOffset;
-        public short nFileExtension;
-        public IntPtr lpstrDefExt;
-        public IntPtr lCustData;
-        public IntPtr lpfnHook;
-        public IntPtr lpTemplateName;
-        public IntPtr pvReserved;
-        public int dwReserved;
-        public int FlagsEx;
-    }
-
-    [DllImport("comdlg32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetOpenFileNameW(ref OPENFILENAMEW lpofn);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);

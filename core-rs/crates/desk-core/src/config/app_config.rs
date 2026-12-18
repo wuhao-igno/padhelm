@@ -142,33 +142,6 @@ impl Default for RightTriggerHoldConfig {
     }
 }
 
-/// 音频转震动驱动（伴随程序 `音频转震动.exe`）联动配置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioHapticsConfig {
-    /// 音频转震动可执行文件绝对路径（允许为空字符串表示未配置）。
-    #[serde(default = "default_audio_haptics_path")]
-    pub executable_path: String,
-    /// 是否在启动子进程时注入 `SC_LIZARD_RESCUE=0`，默认 `true`。
-    #[serde(default = "default_true")]
-    pub disable_lizard_rescue: bool,
-}
-
-impl AudioHapticsConfig {
-    /// 默认的音频转震动驱动可执行文件路径。
-    pub const DEFAULT_EXECUTABLE_PATH: &'static str =
-        r"C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe";
-}
-
-impl Default for AudioHapticsConfig {
-    fn default() -> Self {
-        Self {
-            executable_path: default_audio_haptics_path(),
-            disable_lizard_rescue: true,
-        }
-    }
-}
-
 /// 强类型 JSON 配置（`schemaVersion = 3`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,9 +185,6 @@ pub struct AppConfig {
     /// 右扳机按住时打开的 8 扇区轮盘。
     #[serde(default)]
     pub right_trigger_hold: RightTriggerHoldConfig,
-    /// 音频转震动驱动联动配置。
-    #[serde(default)]
-    pub audio_haptics: AudioHapticsConfig,
 }
 
 impl AppConfig {
@@ -265,7 +235,6 @@ impl Default for AppConfig {
             bindings: BTreeMap::new(),
             left_trigger_hold: TriggerHoldLayerConfig::default(),
             right_trigger_hold: RightTriggerHoldConfig::default(),
-            audio_haptics: AudioHapticsConfig::default(),
         }
     }
 }
@@ -300,8 +269,6 @@ struct RawAppConfig {
     left_trigger_hold: Option<Option<RawTriggerHoldLayerConfig>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     right_trigger_hold: Option<Option<RawRightTriggerHoldConfig>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    audio_haptics: Option<Option<RawAudioHapticsConfig>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -345,22 +312,6 @@ struct RawRadialMenuOptions {
     rotation_offset_degrees: f64,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     items: Option<Option<Vec<RadialMenuItem>>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawAudioHapticsConfig {
-    #[serde(
-        default = "default_opt_audio_path",
-        deserialize_with = "deserialize_double_option"
-    )]
-    executable_path: Option<Option<String>>,
-    #[serde(default = "default_true")]
-    disable_lizard_rescue: bool,
-}
-
-fn default_opt_audio_path() -> Option<Option<String>> {
-    Some(Some(default_audio_haptics_path()))
 }
 
 impl RawAppConfig {
@@ -432,28 +383,6 @@ impl RawAppConfig {
             }
         };
 
-        let audio_haptics = match self.audio_haptics {
-            None => AudioHapticsConfig::default(),
-            Some(None) if is_legacy => AudioHapticsConfig::default(),
-            Some(None) => return Err("audioHaptics 不能为 null。".to_string()),
-            Some(Some(ah)) => {
-                let executable_path = match ah.executable_path {
-                    None => default_audio_haptics_path(),
-                    Some(Some(p)) => p,
-                    Some(None) => {
-                        return Err(
-                            "audioHaptics.executablePath 不能为 null（未配置请使用空字符串）。"
-                                .to_string(),
-                        )
-                    }
-                };
-                AudioHapticsConfig {
-                    executable_path,
-                    disable_lizard_rescue: ah.disable_lizard_rescue,
-                }
-            }
-        };
-
         Ok(AppConfig {
             schema_version: self.schema_version,
             auto_start: self.auto_start,
@@ -468,7 +397,6 @@ impl RawAppConfig {
             bindings,
             left_trigger_hold,
             right_trigger_hold,
-            audio_haptics,
         })
     }
 }
@@ -510,9 +438,6 @@ const fn default_deadzone_hysteresis() -> f64 {
 }
 const fn default_angular_hysteresis() -> f64 {
     6.0
-}
-fn default_audio_haptics_path() -> String {
-    AudioHapticsConfig::DEFAULT_EXECUTABLE_PATH.to_string()
 }
 
 /// 剥离 JSON 中的 `//` / `/* */` 注释以及对象/数组尾随逗号（对齐 C# `ConfigJson` 宽容读取行为）。

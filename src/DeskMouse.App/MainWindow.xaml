@@ -18,7 +18,6 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <!-- 标题 -->
@@ -691,84 +690,8 @@
                 </StackPanel>
             </Border>
 
-            <!-- 音频转震动驱动联动 -->
-            <Border Grid.Row="7" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                    CornerRadius="12" Padding="18">
-                <StackPanel Spacing="12">
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <TextBlock Text="音频转震动驱动联动"
-                                   Style="{StaticResource BodyStrongTextBlockStyle}" FontSize="16"
-                                   VerticalAlignment="Center" />
-
-                        <Border x:Name="AudioHapticsStatusBadge" Grid.Column="1" CornerRadius="12"
-                                Padding="12,5" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                VerticalAlignment="Center">
-                            <TextBlock x:Name="AudioHapticsStatusText" Text="检测中…"
-                                       FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" />
-                        </Border>
-                    </Grid>
-
-                    <InfoBar x:Name="AudioHapticsUsbpcapBar" IsOpen="False" IsClosable="False"
-                             Severity="Informational"
-                             Title="同目录检测到 USBPcapSetup 安装包"
-                             Message="检测到同目录存在 USBPcapSetup-*.exe。若不需要原生 USB 接管，建议移走该安装包以免误触发驱动安装；音频转震动驱动内推荐选用「SC触觉反馈纯净模式」预设。" />
-
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <TextBox x:Name="AudioHapticsPathTextBox"
-                                 Header="音频转震动可执行文件路径（音频转震动.exe）"
-                                 PlaceholderText="例如 C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe" />
-                        <Button x:Name="BrowseAudioHapticsButton" Grid.Column="1" Content="浏览…"
-                                VerticalAlignment="Bottom"
-                                Click="BrowseAudioHapticsButton_Click" />
-                        <Button x:Name="SaveAudioHapticsPathButton" Grid.Column="2" Content="保存路径"
-                                VerticalAlignment="Bottom"
-                                Click="SaveAudioHapticsPathButton_Click" />
-                    </Grid>
-
-                    <CheckBox x:Name="AudioHapticsDisableLizardRescueCheckBox"
-                              Content="启动时自动注入 SC_LIZARD_RESCUE=0（避免 8 秒兜底 0x81 干扰 Steam Input）"
-                              Checked="AudioHapticsDisableLizardRescueCheckBox_Changed"
-                              Unchecked="AudioHapticsDisableLizardRescueCheckBox_Changed" />
-
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Button x:Name="StartAudioHapticsButton" Content="启动音频震动"
-                                Click="StartAudioHapticsButton_Click"
-                                Style="{StaticResource AccentButtonStyle}" />
-                        <Button x:Name="StopAudioHapticsButton" Grid.Column="1" Content="关闭音频震动"
-                                Click="StopAudioHapticsButton_Click" />
-                        <Button x:Name="RefreshAudioHapticsButton" Grid.Column="2" Content="刷新状态"
-                                Click="RefreshAudioHapticsButton_Click" />
-                        <TextBlock x:Name="AudioHapticsMessageText" Grid.Column="3" Text=""
-                                   FontSize="12" Opacity="0.7" VerticalAlignment="Center"
-                                   TextWrapping="Wrap" />
-                    </Grid>
-
-                    <TextBlock Text="DeskMouse.exe 已在高权限运行，启动伴随驱动不会弹出 UAC；关闭时会优先发送窗口关闭请求（等待最多 1500ms 执行音频清理），超时再强制终止。"
-                               FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
-
             <!-- 底部运行日志 -->
-            <Border Grid.Row="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            <Border Grid.Row="7" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="12" Padding="18">
                 <Grid RowSpacing="8">

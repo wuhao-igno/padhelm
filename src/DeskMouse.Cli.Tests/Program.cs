@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using DeskMouse.Cli;
 using DeskMouse.Core.Coexistence;
-using DeskMouse.Core.Companion;
 using DeskMouse.Core.Config;
 using DeskMouse.Core.Input;
 using DeskMouse.Core.Input.Vhf;
@@ -50,7 +49,6 @@ internal static class Program
             RunSection("sync-steam dry-run / apply / inspect（临时 Steam 目录）", TestSyncSteamCli);
             RunSection("v1.2.0：schema、SystemAction、OffOnlyInGame、--mode blank", TestV12Features);
             RunSection("autostart xml / status / on / off 与权限提示", TestAutoStart);
-            RunSection("v1.3.2：audio-haptics 与 config set audioHaptics.*", TestAudioHapticsCli);
             RunSection("v1.4.0：leftTriggerHold.enabled、config bind --layer 与 schema v3", TestLeftTriggerCli);
             RunSection("probe 假后端、时间上限、Release+Dispose 清理", TestProbe);
         }
@@ -127,11 +125,10 @@ internal static class Program
             "mouseSensitivity", "mouseDeadzone", "scrollSensitivity", "invertVerticalScroll",
             "invertHorizontalScroll", "trackpadHapticsEnabled", "trackpadHapticsStrength",
             "steamCoexistenceMode", "autoStart",
-            "audioHaptics.executablePath", "audioHaptics.disableLizardRescue",
             "leftTriggerHold.enabled"
         };
-        Check(fields.SequenceEqual(expectedFields), "schema.configFieldNames 为 12 个可写配置字段（含 2 个触觉字段 + 2 个 audioHaptics 字段 + leftTriggerHold.enabled）");
-        Equal(12, root.GetProperty("configFields").GetArrayLength(), "schema.configFields 元数据有 12 项");
+        Check(fields.SequenceEqual(expectedFields), "schema.configFieldNames 为 10 个可写配置字段（含 2 个触觉字段 + leftTriggerHold.enabled）");
+        Equal(10, root.GetProperty("configFields").GetArrayLength(), "schema.configFields 元数据有 10 项");
         Check(root.GetProperty("configFields").EnumerateArray().Any(
             item => item.GetProperty("name").GetString() == "mouseSensitivity" &&
                     item.GetProperty("type").GetString() == "number"), "schema.configFields 含 mouseSensitivity 的 number 元数据");
@@ -1255,10 +1252,6 @@ internal static class Program
             Equal(3, defaultConfig.GetProperty("schemaVersion").GetInt32(), "schema.defaultConfig.schemaVersion=3");
             Equal("MouseButton: Left", defaultConfig.GetProperty("bindings").GetProperty("RightTrackpadClick").GetString(), "schema.defaultConfig 右板按压默认左键");
             Check(!defaultConfig.GetProperty("bindings").TryGetProperty("LeftTrackpadClick", out _), "schema.defaultConfig 默认不绑定 LeftTrackpadClick");
-            Check(defaultConfig.TryGetProperty("audioHaptics", out var audioHapticsDefault)
-                  && audioHapticsDefault.GetProperty("executablePath").GetString() == AudioHapticsConfig.DefaultExecutablePath
-                  && audioHapticsDefault.GetProperty("disableLizardRescue").GetBoolean(),
-                "schema.defaultConfig.audioHaptics 默认值完整");
             Check(defaultConfig.TryGetProperty("leftTriggerHold", out var leftHold)
                   && leftHold.GetProperty("enabled").GetBoolean()
                   && leftHold.GetProperty("bindings").GetProperty("East").GetString() == "Key: Backspace"
@@ -1917,9 +1910,6 @@ internal static class Program
             EnableAutoStart = _ => throw new InvalidOperationException("测试未授权调用真实 EnableAutoStart"),
             DisableAutoStart = _ => throw new InvalidOperationException("测试未授权调用真实 DisableAutoStart"),
             CreateControllerBackend = () => throw new InvalidOperationException("测试没有注入假手柄后端"),
-            GetAudioHapticsStatus = _ => throw new InvalidOperationException("测试未授权调用真实 GetAudioHapticsStatus"),
-            StartAudioHaptics = _ => throw new InvalidOperationException("测试未授权调用真实 StartAudioHaptics"),
-            StopAudioHaptics = _ => throw new InvalidOperationException("测试未授权调用真实 StopAudioHaptics"),
         };
     }
 
@@ -1957,126 +1947,6 @@ internal static class Program
         var runner = new CliCommandRunner(stdout, stderr, dependencies ?? OfflineDeps());
         var exitCode = runner.Run(fullArgs);
         return new CliResult(exitCode, stdout.ToString(), stderr.ToString());
-    }
-
-    // ==================================================================
-    // 11b. v1.3.2：audio-haptics 与 config set audioHaptics.*
-    // ==================================================================
-
-    private static void TestAudioHapticsCli()
-    {
-        FreshConfig("audio-haptics-cli");
-
-        // 1) schema 含 audio-haptics 命令与两个 config 字段。
-        using (var schemaDoc = ParseJson(Exec("schema", "--json")))
-        {
-            var commands = schemaDoc.RootElement.GetProperty("commands").EnumerateArray()
-                .Select(c => c.GetProperty("name").GetString())
-                .ToList();
-            Check(commands.Contains("audio-haptics status"), "schema.commands 含 audio-haptics status");
-            Check(commands.Contains("audio-haptics start"), "schema.commands 含 audio-haptics start");
-            Check(commands.Contains("audio-haptics stop"), "schema.commands 含 audio-haptics stop");
-        }
-
-        // 2) config set audioHaptics.executablePath 与 audioHaptics.disableLizardRescue。
-        const string mockExe = @"D:\MockAudio\音频转震动.exe";
-        var setPath = Exec("config", "set", "audioHaptics.executablePath", mockExe, "--json");
-        Equal(0, setPath.ExitCode, "config set audioHaptics.executablePath 退出码 0");
-        using (var doc = ParseJson(setPath))
-        {
-            Equal("audioHaptics.executablePath", doc.RootElement.GetProperty("key").GetString(), "返回规范键名 audioHaptics.executablePath");
-            Equal(mockExe, doc.RootElement.GetProperty("value").GetString(), "返回新路径");
-            Equal(mockExe, doc.RootElement.GetProperty("config").GetProperty("audioHaptics").GetProperty("executablePath").GetString(), "config.audioHaptics.executablePath 已更新");
-        }
-
-        var setDisable = Exec("config", "set", "audioHaptics.disableLizardRescue", "false", "--json");
-        Equal(0, setDisable.ExitCode, "config set audioHaptics.disableLizardRescue false 退出码 0");
-        using (var doc = ParseJson(setDisable))
-        {
-            Equal(false, doc.RootElement.GetProperty("value").GetBoolean(), "audioHaptics.disableLizardRescue 新值为 false");
-            Equal(false, doc.RootElement.GetProperty("config").GetProperty("audioHaptics").GetProperty("disableLizardRescue").GetBoolean(), "config.audioHaptics.disableLizardRescue 已更新");
-        }
-
-        // 允许空字符串表示未配置；拒绝含控制字符的非法路径。
-        var clearPath = Exec("config", "set", "audioHaptics.executablePath", "", "--json");
-        Equal(0, clearPath.ExitCode, "允许把 audioHaptics.executablePath 设为空字符串");
-        using (var doc = ParseJson(clearPath))
-        {
-            Equal(string.Empty, doc.RootElement.GetProperty("value").GetString(), "空路径保存成功");
-        }
-
-        var badControl = Exec("config", "set", "audioHaptics.executablePath", "C:\\bad\npath.exe", "--json");
-        Equal(2, badControl.ExitCode, "含控制字符的路径返回退出码 2");
-        using (var doc = ParseJson(badControl))
-        {
-            Equal("config_validation_failed", doc.RootElement.GetProperty("errorCode").GetString(), "非法路径 errorCode=config_validation_failed");
-        }
-
-        // 恢复有效 mock 路径 + disableLizardRescue=true，使用假进程操作测试 audio-haptics status|start|stop。
-        Equal(0, Exec("config", "set", "audioHaptics.executablePath", mockExe, "--json").ExitCode, "设回 mockExe");
-        Equal(0, Exec("config", "set", "audioHaptics.disableLizardRescue", "true", "--json").ExitCode, "设回 disableLizardRescue=true");
-
-        var fakeOps = new FakeCliAudioHapticsProcessOps();
-        fakeOps.ExistingFiles.Add(Path.GetFullPath(mockExe));
-        fakeOps.UsbpcapDirs.Add(Path.GetDirectoryName(Path.GetFullPath(mockExe))!);
-        var manager = new AudioHapticsManager(fakeOps);
-
-        var deps = OfflineDeps();
-        deps.GetAudioHapticsStatus = cfg => manager.GetStatus(cfg);
-        deps.StartAudioHaptics = cfg => manager.Start(cfg);
-        deps.StopAudioHaptics = cfg => manager.Stop(cfg);
-
-        var statusStopped = ExecWith(deps, "audio-haptics", "status", "--json");
-        Equal(0, statusStopped.ExitCode, "audio-haptics status 退出码 0");
-        using (var doc = ParseJson(statusStopped))
-        {
-            var root = doc.RootElement;
-            Check(root.GetProperty("ok").GetBoolean(), "status ok=true");
-            Equal("audio-haptics status", root.GetProperty("command").GetString(), "command=audio-haptics status");
-            Check(!root.GetProperty("isRunning").GetBoolean(), "初始未运行 isRunning=false");
-            Check(root.GetProperty("fileExists").GetBoolean(), "fileExists=true");
-            Check(root.GetProperty("hasAutoInstallUsbpcapWarning").GetBoolean(), "检测到 USBPcapSetup-*.exe 提示");
-            Check(root.GetProperty("disableLizardRescue").GetBoolean(), "disableLizardRescue=true");
-        }
-
-        var startRes = ExecWith(deps, "audio-haptics", "start", "--json");
-        Equal(0, startRes.ExitCode, "audio-haptics start 退出码 0");
-        using (var doc = ParseJson(startRes))
-        {
-            var root = doc.RootElement;
-            Check(root.GetProperty("ok").GetBoolean(), "start ok=true");
-            Check(root.GetProperty("isRunning").GetBoolean(), "start 后 isRunning=true");
-            Equal(2468, root.GetProperty("pid").GetInt32(), "start 返回模拟 PID 2468");
-        }
-        Equal("0", fakeOps.LastStartInfo?.Environment["SC_LIZARD_RESCUE"], "CLI start 也注入 SC_LIZARD_RESCUE=0");
-
-        var startHuman = ExecWith(deps, "audio-haptics", "start");
-        Equal(0, startHuman.ExitCode, "防双开再次 audio-haptics start（人类模式）退出码 0");
-        Contains(startHuman.Stdout, "运行中", "人类输出提示运行中");
-        Equal(1, fakeOps.StartCount, "防双开只启动一次");
-
-        var stopRes = ExecWith(deps, "audio-haptics", "stop", "--json");
-        Equal(0, stopRes.ExitCode, "audio-haptics stop 退出码 0");
-        using (var doc = ParseJson(stopRes))
-        {
-            Check(doc.RootElement.GetProperty("ok").GetBoolean(), "stop ok=true");
-            Check(!doc.RootElement.GetProperty("isRunning").GetBoolean(), "stop 后 isRunning=false");
-        }
-
-        // 文件不存在时 start 返回退出码 1。
-        Equal(0, Exec("config", "set", "audioHaptics.executablePath", @"D:\Missing\nope.exe", "--json").ExitCode, "设置为不存在路径");
-        var missingStart = ExecWith(deps, "audio-haptics", "start", "--json");
-        Equal(1, missingStart.ExitCode, "文件不存在时 audio-haptics start 返回退出码 1");
-        using (var doc = ParseJson(missingStart))
-        {
-            Equal("audio_haptics_not_found", doc.RootElement.GetProperty("errorCode").GetString(), "缺失文件 errorCode=audio_haptics_not_found");
-        }
-
-        // 用法错误。
-        Equal(2, ExecWith(deps, "audio-haptics", "--json").ExitCode, "缺少子命令返回 2");
-        Equal(2, ExecWith(deps, "audio-haptics", "bogus", "--json").ExitCode, "未知子命令返回 2");
-        Equal(2, ExecWith(deps, "audio-haptics", "status", "extra", "--json").ExitCode, "多余参数返回 2");
-        Equal(0, ExecWith(deps, "help", "audio-haptics").ExitCode, "help audio-haptics 退出码 0");
     }
 
     // ==================================================================
@@ -2221,62 +2091,6 @@ internal static class Program
             Equal(true, getMigrated.RootElement.GetProperty("leftTriggerHold").GetProperty("enabled").GetBoolean(), "空白 v2 LT 自动启用");
             Equal("Key: Backspace", getMigrated.RootElement.GetProperty("leftTriggerHold").GetProperty("bindings").GetProperty("East").GetString(), "补齐 LT+B=Backspace");
             Equal("Key: Space", getMigrated.RootElement.GetProperty("leftTriggerHold").GetProperty("bindings").GetProperty("South").GetString(), "补齐 LT+A=Space");
-        }
-    }
-
-    private sealed class FakeCliAudioHapticsProcessOps : IAudioHapticsProcessOps
-    {
-        public HashSet<string> ExistingFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> UsbpcapDirs { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public ProcessStartInfo? LastStartInfo { get; private set; }
-        public int StartCount { get; private set; }
-        private int? _runningPid;
-        private string? _runningPath;
-
-        public bool FileExists(string path) => ExistingFiles.Contains(path);
-        public bool HasMatchingFile(string directory, string searchPattern) => UsbpcapDirs.Contains(directory);
-
-        public IReadOnlyList<AudioHapticsProcessInfo> FindMatchingProcesses(
-            string? normalizedExecutablePath, string defaultProcessName)
-        {
-            if (_runningPid is int pid)
-            {
-                return new[] { new AudioHapticsProcessInfo(pid, "音频转震动", _runningPath) };
-            }
-
-            return Array.Empty<AudioHapticsProcessInfo>();
-        }
-
-        public int StartProcess(ProcessStartInfo startInfo)
-        {
-            LastStartInfo = startInfo;
-            StartCount++;
-            _runningPid = 2468;
-            _runningPath = startInfo.FileName;
-            return 2468;
-        }
-
-        public bool IsProcessAlive(int pid) => _runningPid == pid;
-
-        public bool TryCloseMainWindow(int pid) => _runningPid == pid;
-
-        public bool WaitForExit(int pid, int timeoutMs)
-        {
-            if (timeoutMs == AudioHapticsManager.StartupConfirmTimeoutMs)
-            {
-                return false;
-            }
-
-            _runningPid = null;
-            return true;
-        }
-
-        public void KillProcessTree(int pid)
-        {
-            if (_runningPid == pid)
-            {
-                _runningPid = null;
-            }
         }
     }
 

@@ -1,9 +1,8 @@
-//! DeskMouse Windows 平台适配层（SDL3 后端、VHF IOCTL 客户端、Win32 SendInput 降级、Steam 注册表与伴侣进程管理）。
+//! DeskMouse Windows 平台适配层（SDL3 后端、VHF IOCTL 客户端、Win32 SendInput 降级与 Steam 注册表探测）。
 
 #[cfg(windows)]
 pub mod win32_ffi;
 
-pub mod audio_haptics;
 pub mod autostart;
 pub mod hid_triton;
 pub mod paths;
@@ -14,10 +13,6 @@ pub mod timer;
 pub mod vhf_client;
 pub mod win32_injector;
 
-pub use audio_haptics::{
-    AudioHapticsManager, AudioHapticsProcessInfo, AudioHapticsProcessOps, AudioHapticsStatus,
-    DefaultAudioHapticsProcessOps,
-};
 pub use autostart::{DefaultSchtasksRunner, ScheduledTaskAutoStart, SchtasksOutput, SchtasksRunner};
 pub use hid_triton::{
     enumerate_triton_hid_interfaces, send_lizard_mode_restore_via_hid_feature, TritonHidDeviceInfo,

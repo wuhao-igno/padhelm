@@ -28,8 +28,6 @@ DeskMouse.Cli.exe config set trackpadHapticsEnabled false --json
 DeskMouse.Cli.exe config set trackpadHapticsStrength High --json
 DeskMouse.Cli.exe config set steamCoexistenceMode Manual --json
 DeskMouse.Cli.exe config set steamCoexistenceMode OffOnlyInGame --json
-DeskMouse.Cli.exe config set audioHaptics.executablePath "C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe" --json
-DeskMouse.Cli.exe config set audioHaptics.disableLizardRescue true --json
 DeskMouse.Cli.exe config set leftTriggerHold.enabled true --json
 DeskMouse.Cli.exe config bind R1 "MouseButton: Left" --json
 DeskMouse.Cli.exe config bind X "Key: rctrl" --json      # -> Key: RightControl
@@ -42,11 +40,6 @@ DeskMouse.Cli.exe config bind LeftTrackpadClick "MouseButton: Right" --json
 DeskMouse.Cli.exe config bind West "SystemAction: ToggleTouchKeyboard" --json
 DeskMouse.Cli.exe config bind R1 "None" --json            # 解绑
 DeskMouse.Cli.exe config reset --json
-
-# 音频转震动驱动联动（status/start/stop）
-DeskMouse.Cli.exe audio-haptics status --json
-DeskMouse.Cli.exe audio-haptics start --json
-DeskMouse.Cli.exe audio-haptics stop --json
 
 # Steam 模板同步（默认 dry-run，安全只读；只有显式 --apply 才写盘）
 DeskMouse.Cli.exe sync-steam --inspect --json
@@ -110,8 +103,6 @@ JSON 直接输出与 `config.json` 同结构的 `AppConfig`（camelCase、枚举
 | `trackpadHapticsStrength` | enum | `Low`（轻柔，-6 dB）/ `Medium`（适中，-3 dB）/ `High`（明显，0 dB） | `Medium` |
 | `steamCoexistenceMode` | enum | `OffWhileSteam` / `OffOnlyInGame` / `Manual` | `OffWhileSteam` |
 | `autoStart` | boolean | `true` / `false` | `false` |
-| `audioHaptics.executablePath` | string | 不含控制字符或非法路径字符，允许为空字符串 | `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe` |
-| `audioHaptics.disableLizardRescue` | boolean | `true` / `false`（启动时注入 `SC_LIZARD_RESCUE=0`） | `true` |
 | `leftTriggerHold.enabled` | boolean | `true` / `false`（是否启用左扳机 LT 组合键层） | `true` |
 
 成功 JSON 含 `ok`、`key`、`value`（新值）、`previousValue`、`configPath`、`config`、`hotReload`、`message`。
@@ -143,7 +134,7 @@ JSON 直接输出与 `config.json` 同结构的 `AppConfig`（camelCase、枚举
 `R1` 与 `RightShoulder`）、`validControllerButtonNames`、`controllerButtonAliases`、`configBindLayers`（`base` / `leftTrigger`）、
 `validMouseButtonNames`、`validActionNames`（含 `SystemAction`）、`validSystemActionNames`、`configFieldNames`、`configFields`（类型/默认值/约束，含 `leftTriggerHold.enabled`）、
 `steamSyncSlots`、`steamSyncModes`（`mapped` / `blank`）、`steamSyncTarget`、`steamSyncBlankTarget`、`examples`、`commands`、`exitCodes`、
-`defaultConfig`（`schemaVersion=3`，12 条基础 `bindings`，`leftTriggerHold` 默认启用并内置 `East=Key: Backspace` / `South=Key: Space`，含 `rightTriggerHold` / `audioHaptics` 默认值）等。
+`defaultConfig`（`schemaVersion=3`，12 条基础 `bindings`，`leftTriggerHold` 默认启用并内置 `East=Key: Backspace` / `South=Key: Space`，含 `rightTriggerHold` 默认值）等。
 
 ### `sync-steam [--dry-run | --apply] [--inspect] [--steam-dir <path>] [--mode mapped|blank] [--json]`
 
@@ -181,12 +172,6 @@ JSON 直接输出与 `config.json` 同结构的 `AppConfig`（camelCase、枚举
 同步结果 JSON 顶层字段：`ok`、`mode`、`templateMode`、`dryRun`、`written`、`verified`、`steamDir`、`steamDirectory`、
 `targetPath`、`baselineSource`、`diffSummary`、`generatedVdf`、`appliedBindings`、`appliedTrackpadModes`、
 `warnings`、`nextStepGuide`、`profile`、`mapping`、`mappedBindingCount`、`configPath`。
-
-### `audio-haptics status|start|stop [--json]`
-
-- `status`：读取 `config.AudioHaptics`，探测进程名 `音频转震动` 或规范化路径是否存活，同时只读检查同目录是否存在 `USBPcapSetup-*.exe`（`hasAutoInstallUsbpcapWarning`）。
-- `start`：幂等防双开启动（已在运行直接返回 `ok=true`）；校验路径存在、设置 `WorkingDirectory` 并在 `disableLizardRescue=true` 时注入 `SC_LIZARD_RESCUE=0`；未找到文件或启动即退出返回退出码 1。
-- `stop`：优先调用 `CloseMainWindow()` 等待最多 1500ms（让驱动清理 PCM 资源），超时再 `Kill(entireProcessTree: true)`；未运行时幂等返回 0。
 
 ### `autostart status|xml|on|off [--exe <path>] [--json]`
 

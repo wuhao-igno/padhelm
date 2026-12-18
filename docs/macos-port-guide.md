@@ -53,7 +53,6 @@ steam-controller-desk-mouse/
   - 0 秒安全恢复 Lizard Mode（`0x85`/`0x8E`）；
   - 原生 `SwiftUI MenuBarExtra` 菜单栏图标、权限引导页、`config.json` 热重载与开机自启。
 - **本期不做 / 明确接受的 OS 边界**：
-  - ❌ **音频转握把震动**：不搬运 Windows `音频转震动.exe`（下文第 4 节保留 macOS 14.2+ Core Audio Process Tap 调研备忘，未来有兴趣再做）；
   - ❌ **Win11 触摸键盘（`TabTip`）**：macOS 无等价通用系统触摸键盘，`View` 键在 Mac 端默认可绑为 Spotlight、表情面板（`Ctrl+Cmd+Space`）或 `None`；
   - ❌ **管理员密码弹窗穿透（`SecurityAgent` / `EnableSecureEventInput`）**：macOS 安全隔离硬限制，接受该边界，授权弹窗走 Touch ID / 物理键盘；
   - ❌ **自研 Apple DriverKit 虚拟 HID 驱动**：需向 Apple 申请受限 Entitlement `com.apple.developer.driverkit.family.hid.virtual.device`，人工审批通常 4–8 周且个人工具极易被拒，未获批前需关闭 SIP（`csrutil disable`），不值得投入。
@@ -72,7 +71,6 @@ steam-controller-desk-mouse/
 | Steam 共存（`OffWhileSteam` / `OffOnlyInGame` + `Blank 413080`） | ✅ 完美复刻 | 复用 `desk-steamsync`（拆分 `Steam.AppBundle/.../controller_base`）；`steam_osx` + `gameprocess_log.txt` + `kill(pid, 0)` 替代注册表 `RunningAppID` |
 | 0 秒安全恢复 Lizard Mode（`0x85`/`0x8E`） | ✅ 完美复刻 | 复用 `desk-core` 恢复帧与策略 + `SDL_hid_send_feature_report` |
 | 菜单栏常驻 / 开机自启 / 热重载 / CLI | ✅ 完美复刻 | `SwiftUI MenuBarExtra` + `SMAppService` / `LaunchAgents` plist + 复用 `desk-daemon` |
-| 音频转握把震动（可选远期） | ⚠️ 需原生重写 | macOS 14.2+ `AudioHardwareCreateProcessTap`（无需 BlackHole），仅 USB/Puck 可用，BLE 不支持 |
 | 管理员密码弹窗穿透（UAC 等价物） | ❌ OS 硬限制 | `SecurityAgent` 与 `EnableSecureEventInput` 拦截 `CGEventPost` 且隔离虚拟 HID，走 Touch ID / 物理键盘 |
 | Win11 触摸键盘切换（`View` 键） | ❌ 不适用 | macOS 无等价系统触摸键盘，可重映射或留空 |
 
@@ -167,17 +165,6 @@ steam-controller-desk-mouse/
        2. 每次轮询对集合中每个 PID 调 `kill(pid, 0)`（区分 `ESRCH` 与 `EPERM`）验活，已退出的 PID 立刻剔除——彻底避免 Steam 异常退出导致的永久 `InGame` 假阳性；
        3. 可选辅以检查运行中进程路径是否包含 `steamapps/common/` 或 `GameOverlayUI`。
    - 如果你在 Mac 上平时几乎不玩 Steam 游戏，一期甚至可以先只实现 `steam_osx` 检测（配 `OffWhileSteam`），等有游戏需求再补 `gameprocess_log.txt` 增量追踪！
-
----
-
-### 3.4 远期可选：音频转震动（Core Audio Process Tap）
-
-仅作为远期技术备忘（本期不做）：
-- macOS 14.2+ 新增原生 **Core Audio Process Tap API**（无需安装 BlackHole 虚拟声卡）：
-  `CATapDescription` → `AudioHardwareCreateProcessTap` → 绑定私有 `AudioHardwareCreateAggregateDevice` → 通过 HAL `IOProc` 直读系统音频 PCM，经环形缓冲投递给后台 HID 发送线程下发 Triton `0x86`/`0x88` 握把 PCM 流。
-- 约束：
-  1. 必须在带 `Info.plist`（含 `NSAudioCaptureUsageDescription`）的 `.app` Bundle 中运行才能触发 TCC 系统音频录制弹窗（纯 CLI 二进制会静默输出全零静音，且拒绝授权时 API 仍可能返回 `noErr`）；
-  2. 高频 PCM 流仅 USB（`0x1302`）与 Puck（`0x1304`）可用，BLE（`0x1303`）带宽不支持。
 
 ---
 

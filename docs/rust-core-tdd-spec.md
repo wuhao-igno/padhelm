@@ -50,6 +50,5 @@
   - `Mapped` 模式（`controller_triton_desk_mouse.vdf`）与 `BlankPassthrough` 模式（全部 27 个 group 置 `mode="disabled"`，删除 `inputs/settings/gameactions`，全树 0 个 `binding` 与输出 token，输出 `controller_triton_desk_mouse_blank.vdf`）；
   - **序列号布局巡检（关键回归！）**：检测 `configset_<serial>.vdf` 的 `413080` 条目，校验 `413080\<serial>.vdf` 是否存在（防止 Steam 静默回退 `steamdesktop.vdf` 导致 `X=PAGE_UP` 与反向滚动抽风！）。
 
-## 8. 音频转震动伴侣管理与 WinUI 3 薄壳桥接（`desk-platform-win` / `desk-daemon` / `DeskMouse.App`）
-- 音频转震动伴侣：默认路径 `C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe`、防双开、自动注入 `SC_LIZARD_RESCUE=0`、优雅关闭（1500ms）后强杀进程树、只读探测 `USBPcapSetup-*.exe` 温和提示。
+## 8. WinUI 3 薄壳桥接（`desk-platform-win` / `desk-daemon` / `DeskMouse.App`）
 - WinUI 3 零 FFI 桥接：`DeskMouse.exe`（WinUI 3 高权限托盘应用）托管内置 `desk-daemon.exe daemon` 子进程，通过 `config.json` + `runtime-status.json` + `desk-daemon.exe <子命令> --json` 通信，完全兼容既有 CLI JSON 协议与 WiX 5 MSI 静默升级路径。

@@ -9,8 +9,8 @@ pub mod validator;
 
 pub use action_binding::{ActionBinding, ActionKind, KeyCombo, SystemActionType};
 pub use app_config::{
-    AppConfig, AudioHapticsConfig, RadialMenuItem, RadialMenuOptions, RightTriggerHoldConfig,
-    SteamCoexistenceMode, TrackpadHapticStrength, TriggerHoldLayerConfig,
+    AppConfig, RadialMenuItem, RadialMenuOptions, RightTriggerHoldConfig, SteamCoexistenceMode,
+    TrackpadHapticStrength, TriggerHoldLayerConfig,
 };
 pub use default_config::DefaultConfig;
 pub use migrations::ConfigMigrations;

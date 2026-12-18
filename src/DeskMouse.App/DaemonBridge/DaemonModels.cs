@@ -197,16 +197,6 @@ public sealed class DaemonRightTriggerHoldConfig
     public DaemonRadialMenuOptions RadialMenu { get; set; } = new();
 }
 
-/// <summary>音频转震动联动配置 DTO。</summary>
-public sealed class DaemonAudioHapticsConfig
-{
-    public const string DefaultExecutablePath =
-        @"C:\User Apps\Apps\steam controller 音频控制驱动\音频转震动.exe";
-
-    public string ExecutablePath { get; set; } = DefaultExecutablePath;
-    public bool DisableLizardRescue { get; set; } = true;
-}
-
 /// <summary>强类型配置 DTO（与 Rust `AppConfig` camelCase JSON 对齐）。</summary>
 public sealed class DaemonAppConfig
 {
@@ -223,7 +213,6 @@ public sealed class DaemonAppConfig
     public Dictionary<string, string> Bindings { get; set; } = new(StringComparer.Ordinal);
     public DaemonTriggerHoldLayerConfig LeftTriggerHold { get; set; } = new();
     public DaemonRightTriggerHoldConfig RightTriggerHold { get; set; } = new();
-    public DaemonAudioHapticsConfig AudioHaptics { get; set; } = new();
 
     public int CountEffectiveBindings()
     {
@@ -332,21 +321,6 @@ public sealed class DaemonAutoStartStatusResponse
     public string? TaskName { get; set; }
     public string? ExePath { get; set; }
     public string? Message { get; set; }
-}
-
-/// <summary>`audio-haptics status|start|stop --json` 响应。</summary>
-public sealed class DaemonAudioHapticsStatusResponse
-{
-    public bool Ok { get; set; }
-    public string? Command { get; set; }
-    public bool IsRunning { get; set; }
-    public int? Pid { get; set; }
-    public string ExecutablePath { get; set; } = string.Empty;
-    public bool FileExists { get; set; }
-    public bool HasAutoInstallUsbpcapWarning { get; set; }
-    public bool DisableLizardRescue { get; set; }
-    public string Message { get; set; } = string.Empty;
-    public string? ConfigPath { get; set; }
 }
 
 /// <summary>Steam `configset_*.vdf` 扫描摘要。</summary>

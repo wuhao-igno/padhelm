@@ -105,8 +105,6 @@ impl ConfigValidator {
             );
         }
 
-        validate_audio_haptics(&config.audio_haptics.executable_path, &mut errors);
-
         errors
     }
 
@@ -171,21 +169,6 @@ fn validate_layer_bindings(
             } else {
                 errors.push(format!("{field} 中按键 {key} 的动作绑定无效：{value}。"));
             }
-        }
-    }
-}
-
-fn validate_audio_haptics(executable_path: &str, errors: &mut Vec<String>) {
-    if executable_path.is_empty() {
-        return;
-    }
-
-    // 与 Windows Path.GetInvalidPathChars() 对齐：拒绝控制字符与 Windows 路径保留非法字符。
-    const INVALID_CHARS: [char; 7] = ['"', '<', '>', '|', '\0', '*', '?'];
-    for ch in executable_path.chars() {
-        if ch.is_control() || INVALID_CHARS.contains(&ch) {
-            errors.push("audioHaptics.executablePath 包含非法控制字符或路径字符。".to_string());
-            break;
         }
     }
 }

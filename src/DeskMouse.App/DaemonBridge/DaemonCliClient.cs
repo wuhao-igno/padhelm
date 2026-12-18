@@ -176,33 +176,6 @@ public sealed class DaemonCliClient
             cancellationToken);
     }
 
-    /// <summary>查询音频转震动驱动状态（<c>audio-haptics status --json</c>）。</summary>
-    public Task<DaemonAudioHapticsStatusResponse> GetAudioHapticsStatusAsync(CancellationToken cancellationToken = default)
-    {
-        return RunJsonAsync<DaemonAudioHapticsStatusResponse>(
-            new[] { "audio-haptics", "status", "--json" },
-            ExtendedTimeout,
-            cancellationToken);
-    }
-
-    /// <summary>启动音频转震动驱动（<c>audio-haptics start --json</c>）。</summary>
-    public Task<DaemonAudioHapticsStatusResponse> StartAudioHapticsAsync(CancellationToken cancellationToken = default)
-    {
-        return RunJsonAsync<DaemonAudioHapticsStatusResponse>(
-            new[] { "audio-haptics", "start", "--json" },
-            ExtendedTimeout,
-            cancellationToken);
-    }
-
-    /// <summary>停止音频转震动驱动（<c>audio-haptics stop --json</c>）。</summary>
-    public Task<DaemonAudioHapticsStatusResponse> StopAudioHapticsAsync(CancellationToken cancellationToken = default)
-    {
-        return RunJsonAsync<DaemonAudioHapticsStatusResponse>(
-            new[] { "audio-haptics", "stop", "--json" },
-            ExtendedTimeout,
-            cancellationToken);
-    }
-
     /// <summary>主动通知宿主执行配置热重载。</summary>
     public async Task NotifyDaemonReloadSafeAsync()
     {

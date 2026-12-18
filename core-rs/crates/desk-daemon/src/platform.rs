@@ -3,12 +3,9 @@
 use std::path::Path;
 
 use desk_core::coexistence::SteamProbeResult;
-use desk_core::config::AudioHapticsConfig;
 use desk_core::input::InputBackendKind;
 use desk_steamsync::SteamRegistryHint;
 
-#[cfg(windows)]
-pub use desk_platform_win::audio_haptics::AudioHapticsStatus;
 #[cfg(windows)]
 pub use desk_platform_win::paths::{
     default_config_path, default_executable_path, default_status_path, normalize_absolute_path,
@@ -65,21 +62,6 @@ pub fn disable_autostart(exe_path: &Path) -> Result<(), String> {
     desk_platform_win::autostart::ScheduledTaskAutoStart::new(exe_path)?.disable()
 }
 
-#[cfg(windows)]
-pub fn get_audio_haptics_status(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    desk_platform_win::audio_haptics::AudioHapticsManager::new().get_status(config)
-}
-
-#[cfg(windows)]
-pub fn start_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    desk_platform_win::audio_haptics::AudioHapticsManager::new().start(config)
-}
-
-#[cfg(windows)]
-pub fn stop_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    desk_platform_win::audio_haptics::AudioHapticsManager::new().stop(config)
-}
-
 // =========================================================================
 // Linux / SteamOS 实现
 // =========================================================================
@@ -111,18 +93,6 @@ pub struct VhfInterfaceProbeResult {
     pub access_denied: bool,
     pub version: Option<desk_core::input::vhf::VhfVersionInfo>,
     pub error_message: Option<String>,
-}
-
-/// Linux 端与 Windows `AudioHapticsStatus` 兼容的状态占位（音频转震动仅限 Windows）。
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
-pub struct AudioHapticsStatus {
-    pub is_running: bool,
-    pub pid: Option<u32>,
-    pub executable_path: String,
-    pub file_exists: bool,
-    pub has_auto_install_usbpcap_warning: bool,
-    pub message: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -184,28 +154,6 @@ pub fn disable_autostart(exe_path: &Path) -> Result<(), String> {
     desk_platform_linux::autostart::SystemdUserAutoStart::new(exe_path)?.disable()
 }
 
-#[cfg(target_os = "linux")]
-pub fn get_audio_haptics_status(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    AudioHapticsStatus {
-        is_running: false,
-        pid: None,
-        executable_path: config.executable_path.clone(),
-        file_exists: false,
-        has_auto_install_usbpcap_warning: false,
-        message: "音频转震动伴侣驱动仅支持 Windows，Steam Deck / Linux 端未启用。".to_string(),
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub fn start_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    get_audio_haptics_status(config)
-}
-
-#[cfg(target_os = "linux")]
-pub fn stop_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    get_audio_haptics_status(config)
-}
-
 // =========================================================================
 // macOS 实现
 // =========================================================================
@@ -237,18 +185,6 @@ pub struct VhfInterfaceProbeResult {
     pub access_denied: bool,
     pub version: Option<desk_core::input::vhf::VhfVersionInfo>,
     pub error_message: Option<String>,
-}
-
-/// macOS 端与 Windows `AudioHapticsStatus` 兼容的状态占位（音频转震动为远期可选项，一期未启用）。
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone)]
-pub struct AudioHapticsStatus {
-    pub is_running: bool,
-    pub pid: Option<u32>,
-    pub executable_path: String,
-    pub file_exists: bool,
-    pub has_auto_install_usbpcap_warning: bool,
-    pub message: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -308,26 +244,4 @@ pub fn enable_autostart(exe_path: &Path) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 pub fn disable_autostart(exe_path: &Path) -> Result<(), String> {
     desk_platform_mac::autostart::LaunchAgentAutoStart::new(exe_path)?.disable()
-}
-
-#[cfg(target_os = "macos")]
-pub fn get_audio_haptics_status(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    AudioHapticsStatus {
-        is_running: false,
-        pid: None,
-        executable_path: config.executable_path.clone(),
-        file_exists: false,
-        has_auto_install_usbpcap_warning: false,
-        message: "音频转震动伴侣驱动目前仅支持 Windows，macOS 一期未启用。".to_string(),
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn start_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    get_audio_haptics_status(config)
-}
-
-#[cfg(target_os = "macos")]
-pub fn stop_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
-    get_audio_haptics_status(config)
 }

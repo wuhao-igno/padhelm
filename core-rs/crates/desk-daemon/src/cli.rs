@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use desk_core::coexistence::{SteamProbeResult, SteamState};
 use desk_core::config::{
-    ActionBinding, ActionKind, AppConfig, AudioHapticsConfig, ConfigMigrations, ConfigStore,
-    ConfigStoreError, ConfigValidator, DefaultConfig, SteamCoexistenceMode, SystemActionType,
+    ActionBinding, ActionKind, AppConfig, ConfigMigrations, ConfigStore, ConfigStoreError,
+    ConfigValidator, DefaultConfig, SteamCoexistenceMode, SystemActionType,
     TrackpadHapticStrength,
 };
 use desk_core::input::{
@@ -26,8 +26,8 @@ use crate::config_sync_adapter::{adapt_config, SUPPORTED_SLOTS};
 use crate::daemon::{run_daemon, DaemonOptions};
 use crate::platform::{
     self, default_config_path, default_status_path, normalize_absolute_path,
-    status_path_for_config, AudioHapticsStatus, ControllerProbeResult, VhfInterfaceProbeResult,
-    AUTOSTART_TASK_NAME, VIRTUAL_HID_BACKEND_KIND,
+    status_path_for_config, ControllerProbeResult, VhfInterfaceProbeResult, AUTOSTART_TASK_NAME,
+    VIRTUAL_HID_BACKEND_KIND,
 };
 
 /// 二进制名称与版本常数。
@@ -46,9 +46,6 @@ pub trait CliEnv {
     fn disable_autostart(&self, exe_path: &Path) -> Result<(), String>;
     fn is_administrator(&self) -> bool;
     fn default_exe_path(&self) -> Result<PathBuf, String>;
-    fn get_audio_haptics_status(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus;
-    fn start_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus;
-    fn stop_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus;
     fn probe_controllers(&self, seconds: f64) -> ControllerProbeResult;
     fn run_daemon(&self, options: DaemonOptions) -> Result<(), String>;
 }
@@ -96,18 +93,6 @@ impl CliEnv for RealCliEnv {
 
     fn default_exe_path(&self) -> Result<PathBuf, String> {
         platform::default_executable_path().map_err(|e| format!("无法获取当前程序路径：{e}"))
-    }
-
-    fn get_audio_haptics_status(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        platform::get_audio_haptics_status(config)
-    }
-
-    fn start_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        platform::start_audio_haptics(config)
-    }
-
-    fn stop_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        platform::stop_audio_haptics(config)
     }
 
     fn probe_controllers(&self, seconds: f64) -> ControllerProbeResult {
@@ -245,24 +230,6 @@ const CONFIG_FIELDS: &[ConfigFieldInfo] = &[
         example_command: "desk-daemon.exe config set autoStart true --json",
     },
     ConfigFieldInfo {
-        name: "audioHaptics.executablePath",
-        field_type: "string",
-        description: "音频转震动驱动（音频转震动.exe）可执行文件路径；允许为空字符串表示未配置。",
-        default_value: || json!(AudioHapticsConfig::DEFAULT_EXECUTABLE_PATH),
-        constraint: "不含控制字符或非法路径字符，允许为空字符串。",
-        allowed_values: None,
-        example_command: r#"desk-daemon.exe config set audioHaptics.executablePath "C:\\User Apps\\Apps\\steam controller 音频控制驱动\\音频转震动.exe" --json"#,
-    },
-    ConfigFieldInfo {
-        name: "audioHaptics.disableLizardRescue",
-        field_type: "boolean",
-        description: "启动音频转震动子进程时是否自动注入环境变量 SC_LIZARD_RESCUE=0，避免 8 秒兜底 0x81 干扰 Steam Input。",
-        default_value: || json!(true),
-        constraint: "true 或 false。",
-        allowed_values: Some(&["true", "false"]),
-        example_command: "desk-daemon.exe config set audioHaptics.disableLizardRescue true --json",
-    },
-    ConfigFieldInfo {
         name: "leftTriggerHold.enabled",
         field_type: "boolean",
         description: "是否启用左扳机（LT）组合键修饰层（默认开启；含 LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab）。",
@@ -360,24 +327,6 @@ const COMMAND_INFOS: &[CommandInfo] = &[
         requires_admin: true,
     },
     CommandInfo {
-        name: "audio-haptics status",
-        usage: "audio-haptics status [--json]",
-        description: "查询音频转震动驱动（音频转震动.exe）运行状态、文件存在性与同目录 USBPcapSetup 安装包提醒。",
-        requires_admin: false,
-    },
-    CommandInfo {
-        name: "audio-haptics start",
-        usage: "audio-haptics start [--json]",
-        description: "防双开启动音频转震动驱动，并按配置注入 SC_LIZARD_RESCUE=0。",
-        requires_admin: false,
-    },
-    CommandInfo {
-        name: "audio-haptics stop",
-        usage: "audio-haptics stop [--json]",
-        description: "优雅关闭音频转震动驱动（优先 WM_CLOSE 等 1500ms，超时再强制结束进程树）。",
-        requires_admin: false,
-    },
-    CommandInfo {
         name: "probe",
         usage: "probe [--seconds <n>] [--json]",
         description: "加载 SDL3 后端采样手柄（默认 2 秒，上限 30 秒），报告设备名、按下的按钮、原始 SDL 按钮编号（0..25）与左右触控板坐标/最大 pressure；结束后安全释放。",
@@ -417,10 +366,6 @@ const EXAMPLE_COMMANDS: &[&str] = &[
     "desk-daemon.exe autostart status --json",
     r#"desk-daemon.exe autostart xml --exe "C:\Program Files\DeskMouse\desk-daemon.exe" --json"#,
     r#"desk-daemon.exe autostart on --exe "C:\Program Files\DeskMouse\desk-daemon.exe" --json"#,
-    "desk-daemon.exe audio-haptics status --json",
-    "desk-daemon.exe audio-haptics start --json",
-    "desk-daemon.exe audio-haptics stop --json",
-    "desk-daemon.exe config set audioHaptics.disableLizardRescue true --json",
     "desk-daemon.exe config set leftTriggerHold.enabled true --json",
     r#"desk-daemon.exe config bind East "Key: Back" --layer leftTrigger --json"#,
     r#"desk-daemon.exe config bind South "Key: Space" --layer lt --json"#,
@@ -523,7 +468,6 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             "schema" => self.run_schema(rest),
             "sync-steam" => self.run_sync_steam(rest, options),
             "autostart" => self.run_autostart(rest),
-            "audio-haptics" => self.run_audio_haptics(rest, options),
             "probe" => self.run_probe(rest),
             _ => Err(CliErr::usage(
                 "unknown_command",
@@ -982,7 +926,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
 
         let canonical_key = field.name;
         let raw_value = args[1].trim();
-        if raw_value.is_empty() && canonical_key != "audioHaptics.executablePath" {
+        if raw_value.is_empty() {
             return Err(CliErr::usage(
                 "invalid_config_value",
                 format!("配置字段 {canonical_key} 的值不能为空。"),
@@ -1253,20 +1197,6 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             self.stdout,
             "触控板震动强度（trackpadHapticsStrength）：{:?}",
             config.trackpad_haptics_strength
-        );
-        let _ = writeln!(
-            self.stdout,
-            "音频转震动路径（audioHaptics.executablePath）：{}",
-            if config.audio_haptics.executable_path.is_empty() {
-                "（未配置）"
-            } else {
-                &config.audio_haptics.executable_path
-            }
-        );
-        let _ = writeln!(
-            self.stdout,
-            "音频转震动禁止 Lizard 兜底（audioHaptics.disableLizardRescue）：{}",
-            config.audio_haptics.disable_lizard_rescue
         );
         let _ = writeln!(
             self.stdout,
@@ -1888,129 +1818,6 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
     }
 
     // ------------------------------------------------------------------
-    // audio-haptics
-    // ------------------------------------------------------------------
-
-    fn run_audio_haptics(
-        &mut self,
-        rest: &[String],
-        options: &GlobalOptions,
-    ) -> Result<i32, CliErr> {
-        let Some((sub, args)) = rest.split_first() else {
-            return Err(CliErr::usage(
-                "missing_subcommand",
-                "audio-haptics 需要子命令：status、start、stop。运行 desk-daemon.exe help audio-haptics 查看用法。",
-            ));
-        };
-
-        let sub_lower = sub.to_ascii_lowercase();
-        if sub_lower == "help" {
-            let _ = write!(self.stdout, "{}", build_audio_haptics_help());
-            return Ok(0);
-        }
-
-        if !matches!(sub_lower.as_str(), "status" | "start" | "stop") {
-            return Err(CliErr::usage(
-                "unknown_command",
-                format!("未知的 audio-haptics 子命令“{sub}”。合法子命令：status、start、stop。"),
-            ));
-        }
-
-        reject_extra_arguments(args, &format!("audio-haptics {sub_lower}"))?;
-
-        let (config_path, _) = self.resolve_paths(options);
-        let (config, _, valid, load_err) = load_config_for_status(&config_path);
-        if !valid {
-            if let Some(err) = load_err {
-                let _ = writeln!(
-                    self.stderr,
-                    "警告：当前配置文件校验未通过，audio-haptics 将按默认配置执行。原因：{err}"
-                );
-            }
-        }
-
-        let audio_cfg = &config.audio_haptics;
-        let status = match sub_lower.as_str() {
-            "status" => self.env.get_audio_haptics_status(audio_cfg),
-            "start" => self.env.start_audio_haptics(audio_cfg),
-            _ => self.env.stop_audio_haptics(audio_cfg),
-        };
-
-        if sub_lower == "start" && !status.is_running {
-            let code = if status.file_exists {
-                "audio_haptics_start_failed"
-            } else {
-                "audio_haptics_not_found"
-            };
-            return Err(CliErr::op(code, status.message));
-        }
-
-        if sub_lower == "stop" && status.is_running {
-            return Err(CliErr::op("audio_haptics_stop_failed", status.message));
-        }
-
-        let config_path_str = config_path.to_string_lossy().into_owned();
-        if self.json {
-            self.write_json(&json!({
-                "ok": true,
-                "command": format!("audio-haptics {sub_lower}"),
-                "isRunning": status.is_running,
-                "pid": status.pid,
-                "executablePath": status.executable_path,
-                "fileExists": status.file_exists,
-                "hasAutoInstallUsbpcapWarning": status.has_auto_install_usbpcap_warning,
-                "disableLizardRescue": audio_cfg.disable_lizard_rescue,
-                "message": status.message,
-                "configPath": config_path_str,
-            }));
-        } else {
-            let state_text = if status.is_running {
-                match status.pid {
-                    Some(pid) => format!("运行中（PID {pid}）"),
-                    None => "运行中".to_string(),
-                }
-            } else if status.file_exists {
-                "已停止".to_string()
-            } else {
-                "未找到程序".to_string()
-            };
-            let _ = writeln!(self.stdout, "音频转震动状态：{state_text}");
-            let _ = writeln!(
-                self.stdout,
-                "可执行文件路径：{}",
-                if status.executable_path.is_empty() {
-                    "（未配置）"
-                } else {
-                    &status.executable_path
-                }
-            );
-            let _ = writeln!(
-                self.stdout,
-                "文件存在：{}",
-                if status.file_exists { "是" } else { "否" }
-            );
-            let _ = writeln!(
-                self.stdout,
-                "注入 SC_LIZARD_RESCUE=0：{}",
-                if audio_cfg.disable_lizard_rescue {
-                    "是"
-                } else {
-                    "否"
-                }
-            );
-            if status.has_auto_install_usbpcap_warning {
-                let _ = writeln!(
-                    self.stdout,
-                    "提示：同目录存在 USBPcapSetup-*.exe；若无需原生 USB 接管建议移走，并推荐使用「SC触觉反馈纯净模式」预设。"
-                );
-            }
-            let _ = writeln!(self.stdout, "说明：{}", status.message);
-        }
-
-        Ok(0)
-    }
-
-    // ------------------------------------------------------------------
     // probe
     // ------------------------------------------------------------------
 
@@ -2365,17 +2172,6 @@ fn apply_config_field(
             let parsed = parse_bool(raw_value, canonical_key)?;
             let prev = json!(config.auto_start);
             config.auto_start = parsed;
-            Ok((prev, json!(parsed)))
-        }
-        "audioHaptics.executablePath" => {
-            let prev = json!(config.audio_haptics.executable_path);
-            config.audio_haptics.executable_path = raw_value.to_string();
-            Ok((prev, json!(raw_value)))
-        }
-        "audioHaptics.disableLizardRescue" => {
-            let parsed = parse_bool(raw_value, canonical_key)?;
-            let prev = json!(config.audio_haptics.disable_lizard_rescue);
-            config.audio_haptics.disable_lizard_rescue = parsed;
             Ok((prev, json!(parsed)))
         }
         "leftTriggerHold.enabled" => {
@@ -2813,7 +2609,6 @@ fn build_help(topics: &[String]) -> String {
     match first.as_str() {
         "config" => build_config_help(),
         "autostart" => build_autostart_help(),
-        "audio-haptics" => build_audio_haptics_help(),
         _ => {
             if let Some(info) = COMMAND_INFOS
                 .iter()
@@ -2876,13 +2671,5 @@ fn build_autostart_help() -> String {
         s.push_str(&format!("  {}\n      {}\n", info.usage, info.description));
     }
     s.push_str("\n说明：status 与 xml 只读；on/off 需要管理员权限。\n");
-    s
-}
-
-fn build_audio_haptics_help() -> String {
-    let mut s = String::from("audio-haptics 子命令（音频转震动.exe 联动管理）：\n\n");
-    for info in COMMAND_INFOS.iter().filter(|c| c.name.starts_with("audio-haptics ")) {
-        s.push_str(&format!("  {}\n      {}\n", info.usage, info.description));
-    }
     s
 }

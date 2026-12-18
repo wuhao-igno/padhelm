@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Principal;
 using DeskMouse.Core.Coexistence;
-using DeskMouse.Core.Companion;
 using DeskMouse.Core.Config;
 using DeskMouse.Core.Input;
 using DeskMouse.Core.Input.Vhf;
@@ -55,18 +54,6 @@ public sealed class CliDependencies
     /// <summary>未传 --exe 时使用的 DeskMouse.exe 路径：默认与 CLI 同目录。</summary>
     public Func<string> GetDefaultExePath { get; set; } =
         () => Path.Combine(AppContext.BaseDirectory, "DeskMouse.exe");
-
-    /// <summary>查询音频转震动驱动当前运行状态；默认调用 <see cref="AudioHapticsManager.GetStatus"/>。</summary>
-    public Func<AudioHapticsConfig, AudioHapticsStatus> GetAudioHapticsStatus { get; set; } =
-        config => new AudioHapticsManager().GetStatus(config);
-
-    /// <summary>启动音频转震动驱动；默认调用 <see cref="AudioHapticsManager.Start"/>。</summary>
-    public Func<AudioHapticsConfig, AudioHapticsStatus> StartAudioHaptics { get; set; } =
-        config => new AudioHapticsManager().Start(config);
-
-    /// <summary>优雅关闭音频转震动驱动；默认调用 <see cref="AudioHapticsManager.Stop"/>。</summary>
-    public Func<AudioHapticsConfig, AudioHapticsStatus> StopAudioHaptics { get; set; } =
-        config => new AudioHapticsManager().Stop(config);
 
     /// <summary>默认进程存活检查：只把明确“不存在/已退出”视为不存活；无权限访问的系统进程按存活处理。</summary>
     public static bool DefaultIsProcessAlive(int pid)

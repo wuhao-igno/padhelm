@@ -33,7 +33,6 @@ public static class DefaultConfig
             Bindings = CreateBindings(),
             LeftTriggerHold = CreateLeftTriggerHold(),
             RightTriggerHold = new RightTriggerHoldConfig(),
-            AudioHaptics = new AudioHapticsConfig(),
         };
     }
 

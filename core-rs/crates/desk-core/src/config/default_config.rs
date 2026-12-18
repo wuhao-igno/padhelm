@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::config::{
-    ActionBinding, AppConfig, AudioHapticsConfig, KeyCombo, RightTriggerHoldConfig,
-    SteamCoexistenceMode, SystemActionType, TrackpadHapticStrength, TriggerHoldLayerConfig,
+    ActionBinding, AppConfig, KeyCombo, RightTriggerHoldConfig, SteamCoexistenceMode,
+    SystemActionType, TrackpadHapticStrength, TriggerHoldLayerConfig,
 };
 use crate::input::{ControllerButton, ControllerButtonCatalog, MouseButtonKind, VirtualKeyCode};
 
@@ -41,7 +41,6 @@ impl DefaultConfig {
             bindings: Self::create_bindings(),
             left_trigger_hold: Self::create_left_trigger_hold(),
             right_trigger_hold: RightTriggerHoldConfig::default(),
-            audio_haptics: AudioHapticsConfig::default(),
         }
     }
 
