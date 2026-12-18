@@ -23,10 +23,10 @@ use desk_daemon::control::{
     RadialEventAction,
 };
 use desk_daemon::daemon::{ConfigFileWatcher, DaemonOptions};
-use desk_platform_win::audio_haptics::AudioHapticsStatus;
-use desk_platform_win::autostart::ScheduledTaskAutoStart;
-use desk_platform_win::sdl3::ControllerProbeResult;
-use desk_platform_win::vhf_client::VhfInterfaceProbeResult;
+use desk_daemon::platform::{
+    build_autostart_xml, AudioHapticsStatus, ControllerProbeResult, VhfInterfaceProbeResult,
+    AUTOSTART_TASK_NAME,
+};
 use desk_steamsync::SteamRegistryHint;
 use serde_json::Value;
 
@@ -139,7 +139,7 @@ impl CliEnv for MockCliEnv {
     }
 
     fn build_autostart_xml(&self, exe_path: &Path) -> Result<String, String> {
-        Ok(ScheduledTaskAutoStart::new(exe_path)?.build_task_xml())
+        build_autostart_xml(exe_path)
     }
 
     fn enable_autostart(&self, _exe_path: &Path) -> Result<(), String> {
@@ -426,7 +426,10 @@ fn cli_status_detects_missing_stale_live_and_corrupt_status_files() {
     assert_eq!(s1["staleStatusFile"], false);
     assert_eq!(s1["statusFileExists"], false);
     assert_eq!(s1["steamState"], "SteamIdle");
+    #[cfg(windows)]
     assert_eq!(s1["inputBackend"], "VhfVirtualHid");
+    #[cfg(target_os = "linux")]
+    assert_eq!(s1["inputBackend"], "LinuxUinput");
     assert_eq!(s1["virtualHidReady"], true);
     assert_eq!(s1["virtualHidVersion"], "1.4.0");
     // 只读 status 不得自动创建 config.json
@@ -620,8 +623,14 @@ fn cli_autostart_audio_haptics_and_probe_json_contracts() {
     assert_eq!(code, 0);
     let x = parse_json(&out);
     assert_eq!(x["ok"], true);
-    assert_eq!(x["taskName"], ScheduledTaskAutoStart::DEFAULT_TASK_NAME);
+    assert_eq!(x["taskName"], AUTOSTART_TASK_NAME);
+    #[cfg(windows)]
     assert!(x["xml"].as_str().unwrap().contains("HighestAvailable"));
+    #[cfg(target_os = "linux")]
+    assert!(x["xml"]
+        .as_str()
+        .unwrap()
+        .contains("plasma-workspace.target"));
 
     // autostart on without admin -> exit 1 + permission_denied
     let (code, out, _) = run_cli(&env, &["autostart", "on", "--json"]);

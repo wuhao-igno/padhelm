@@ -13,11 +13,13 @@ pub use models::{
     AppliedBinding, AppliedTrackpadMode, SteamConfigSetScan, SteamDesktopLayoutReport,
     SteamDesktopLayoutScan, SteamKeyBindingSummary, SteamRegistryHint, SteamSyncProfile,
     SteamSyncResult, SteamTemplateMode, SteamTrackpadMode, BINDING_INPUT_NAMES,
-    BLANK_TEMPLATE_TITLE, DEFAULT_TEMPLATE_TITLE, TRITON_CONTROLLER_TYPE,
+    BLANK_TEMPLATE_TITLE, DEFAULT_TEMPLATE_TITLE, NEPTUNE_BLANK_TEMPLATE_TITLE,
+    NEPTUNE_CONTROLLER_TYPE, TRITON_CONTROLLER_TYPE,
 };
 pub use sync_service::{
     detect_steam_install_dir, detect_steam_install_dir_with, generate_blank_template_vdf,
-    generate_triton_template_vdf, inspect_current_desktop_layouts, sync_template_to_steam,
-    BLANK_TEMPLATE_FILE_NAME, DEFAULT_TEMPLATE_FILE_NAME, DESKTOP_APP_ID,
+    generate_neptune_blank_template_vdf, generate_triton_template_vdf,
+    inspect_current_desktop_layouts, sync_template_to_steam, BLANK_TEMPLATE_FILE_NAME,
+    DEFAULT_TEMPLATE_FILE_NAME, DESKTOP_APP_ID, NEPTUNE_BLANK_TEMPLATE_FILE_NAME,
 };
 pub use vdf::{VdfDocument, VdfNode};

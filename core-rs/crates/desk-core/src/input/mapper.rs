@@ -192,8 +192,24 @@ impl InputMapper {
     }
 
     /// 处理一帧手柄快照。`connected == false` 时自动释放所有已按下按键。
+    ///
+    /// 当 `Steam`（Guide）键未在基础层或 LT 层显式绑定且当前处于按住状态时，
+    /// 自动静默暂停映射并释放已按动作，避免与 Steam Guide Chord（如 `Steam+X` 虚拟键盘、
+    /// `Steam+R1` 截图、`Steam+方向键` 调亮度）双触发冲突。
     pub fn process(&mut self, state: &ControllerState, injector: &mut dyn IInputInjector) {
         if !state.connected {
+            if self.has_active_state() || !self.last_buttons.is_empty() {
+                self.reset_and_release(injector);
+            } else {
+                self.reset_touchpads();
+            }
+            return;
+        }
+
+        let steam_chord_active = state.buttons.contains(ControllerButton::STEAM)
+            && !self.bindings.contains_key(&ControllerButton::STEAM)
+            && !self.left_layer_bindings.contains_key(&ControllerButton::STEAM);
+        if steam_chord_active {
             if self.has_active_state() || !self.last_buttons.is_empty() {
                 self.reset_and_release(injector);
             } else {

@@ -12,6 +12,11 @@ path = "src/main.rs"
 [dependencies]
 desk-core = { path = "../desk-core" }
 desk-steamsync = { path = "../desk-steamsync" }
-desk-platform-win = { path = "../desk-platform-win" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+desk-platform-win = { path = "../desk-platform-win" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+desk-platform-linux = { path = "../desk-platform-linux" }

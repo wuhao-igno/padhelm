@@ -4,6 +4,7 @@ members = [
     "crates/desk-core",
     "crates/desk-steamsync",
     "crates/desk-platform-win",
+    "crates/desk-platform-linux",
     "crates/desk-daemon",
 ]
 

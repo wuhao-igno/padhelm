@@ -7,11 +7,17 @@ use serde::{Deserialize, Serialize};
 /// 2026 款 Steam Controller 的 VDF `controller_type`。
 pub const TRITON_CONTROLLER_TYPE: &str = "controller_triton";
 
+/// Steam Deck 内置控制器的 VDF `controller_type`。
+pub const NEPTUNE_CONTROLLER_TYPE: &str = "controller_neptune";
+
 /// 默认映射模板标题（写入 VDF 根节点的 `title`）。
 pub const DEFAULT_TEMPLATE_TITLE: &str = "Steam Controller 桌面鼠标";
 
 /// 清零模板标题（`Steam Controller 桌面清零 (DeskMouse 接管)`）。
 pub const BLANK_TEMPLATE_TITLE: &str = "Steam Controller 桌面清零 (DeskMouse 接管)";
+
+/// Steam Deck 专用清零模板标题（保留 View 键唤起 SteamOS 虚拟键盘，其余全部禁用）。
+pub const NEPTUNE_BLANK_TEMPLATE_TITLE: &str = "Steam Deck 桌面清零 (DeskMouse 接管)";
 
 /// `bindings` 字典要求的 10 个槽位，顺序固定用于错误提示与结果输出。
 pub const BINDING_INPUT_NAMES: [&str; 10] = [
@@ -33,8 +39,10 @@ pub enum SteamTemplateMode {
     /// 默认：映射当前配置的 10 个槽位与两只触摸板（配合 `OffWhileSteam` 使用）。
     #[default]
     Mapped = 0,
-    /// 全清零透传：克隆真实基线、禁用全部 `group` 并删除其 `inputs`/`settings`/`gameactions`（配合 `OffOnlyInGame` 使用）。
+    /// 全清零透传（Triton）：克隆真实基线、禁用全部 `group` 并删除其 `inputs`/`settings`/`gameactions`（配合 `OffOnlyInGame` 使用）。
     BlankPassthrough = 1,
+    /// Steam Deck 桌面清零（Neptune）：禁用其余全部 `group`，仅保留 View 键（`button_menu`）唤起 SteamOS 虚拟键盘（`controller_action SHOW_KEYBOARD`）。
+    BlankNeptuneViewKeyboard = 2,
 }
 
 /// 触控板在桌面布局中的用途；映射到 Steam VDF 的 `group.mode`。

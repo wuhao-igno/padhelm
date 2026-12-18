@@ -150,10 +150,11 @@
 ### 组件职责
 
 - **Rust 原生工作区 `core-rs/`（v2.0.0 核心）**：
-  - `desk-core`：纯跨平台核心库——`AppConfig` Schema v1→v2→v3 无损迁移与校验、`ConfigStore` 原子读写、`InputMapper` 状态机（右板相对鼠标、左板 2D 滚轮、LT 组合键迟滞层、RT 8 扇区轮盘状态机）、Triton `0x82`/`0x81` LRA 触觉协议、VHF 报告封包与 `SteamWatcher` 共存状态机；
-  - `desk-steamsync`：纯跨平台 Steam KV1 VDF 解析器、10 槽位 Mapped 模板生成、基于真实 `desktop_neptune.vdf` 的 Blank 清零模板生成、`configset_<serial>.vdf` 与 `413080` 序列号布局只读巡检；
+  - `desk-core`：纯跨平台核心库——`AppConfig` Schema v1→v2→v3 无损迁移与校验、`ConfigStore` 原子读写、`InputMapper` 状态机（右板相对鼠标、左板 2D 滚轮、LT 组合键迟滞层、RT 8 扇区轮盘状态机、Guide 组合键保护）、Triton `0x82`/`0x81` 与 Steam Deck Neptune `0xEA` LRA 触觉协议、VHF 报告封包与 `SteamWatcher` 共存状态机；
+  - `desk-steamsync`：纯跨平台 Steam KV1 VDF 解析器、10 槽位 Mapped 模板生成、基于真实 `desktop_neptune.vdf` 的 Triton `blank` 与 Steam Deck `blank-deck`（仅保留 View 键唤起 SteamOS 软键盘）清零模板生成、`configset_<serial>.vdf` 与 `413080` 序列号布局只读巡检；
   - `desk-platform-win`：Windows 平台适配层——`SDL3.dll` 动态加载后端、VHF 虚拟 HID IOCTL 客户端、Win32 `SendInput` 与 `ToggleTouchKeyboard` 降级注入、Triton HID 触觉/Lizard 恢复、Steam 进程/注册表探测、计划任务自启与音频转震动伴侣管理；
-  - `desk-daemon`：编译为单文件原生可执行文件 `desk-daemon.exe`，提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 18 项 Agent CLI 命令/选项。
+  - `desk-platform-linux`：Linux / SteamOS（Steam Deck）平台适配层——零外部 `.so` 依赖，被动读取 `/dev/hidrawX` 64 字节 Neptune `0x09` 原始报告、独立后台线程 `0xEA` LRA 触觉、`/dev/uinput` 复合虚拟鼠键（原生 Wayland / Xwayland 高分辨率 2D 滚轮）、基于 `/proc` + `gameprocess_log.txt` + `controller.txt` 的大屏幕/软键盘/游戏态自动礼让探测、以及绑定 `plasma-workspace.target` 的 `systemd --user` 桌面模式专属自启；
+  - `desk-daemon`：编译为单文件原生可执行文件（Windows `desk-daemon.exe` / Linux `desk-daemon`，均约 1.3–1.4 MB），提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 Agent CLI 命令/选项。
 - **DeskMouse.App**（`net8.0-windows10.0.19041.0`，WinUI 3，`requireAdministrator`）：零 FFI 薄原生壳（`Program` 单实例互斥 + `--minimized`、`MainWindow`、`TrayIconManager` 纯 Win32 托盘），通过 `DaemonBridge/`（`DaemonProcessHost`、`DaemonCliClient`、`DaemonModels`）托管 `desk-daemon.exe`，已移除对 `DeskMouse.Core` 与 `DeskMouse.SteamSync` 的项目引用。
 - **DeskMouse.VhfHid**（`native/DeskMouse.VhfHid/`）：自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动（键盘 + 相对鼠标 + 2D 滚轮）。
 - **DeskMouse.VhfSetup**（`net8.0-windows`）：独立虚拟 HID 驱动安装、卸载、状态检查与 `WH_KEYBOARD_LL`/`WH_MOUSE_LL` 实机验收探针工具。
@@ -569,9 +570,30 @@ pwsh -File .\installer\build-msi.ps1 -DotnetPath 'C:\path\to\dotnet.exe' -CargoP
 4. 如果选了 `OffOnlyInGame` 但当前 Steam 桌面布局不是清零布局，主界面会显示警告提示条引导先完成上面两步。
 5. 想回到旧流程：`config set steamCoexistenceMode OffWhileSteam`，Steam 桌面布局重新选「Steam Controller 桌面鼠标」。
 
+## Steam Deck / SteamOS 桌面模式部署（Linux 原生核心）
+
+通过 `desk-platform-linux` 可在 Steam Deck 桌面模式（SteamOS 3.9+ / KDE Plasma Wayland）下复用同一套 `desk-core` 状态机与 `config.json` 交互，同时保证：
+
+- **游戏模式（Gamescope / 大屏幕）完全零介入**：`desk-mouse.service` 绑定 `PartOf=plasma-workspace.target` 与 `WantedBy=plasma-workspace.target`，仅在 KDE Plasma 桌面模式启动；
+- **桌面模式内自动礼让**：实时监控 `gameprocess_log.txt`（UI mode 4=大屏幕 / 7=桌面 + 游戏 PID 验活）与 `controller.txt`（`app: 413080` 桌面 vs `app: 769` 大屏幕/SteamOS 虚拟键盘 vs 游戏 AppID），一旦切进大屏幕、弹出软键盘或启动游戏即秒级交权给 Steam；
+- **零 root / 不修改只读根分区**：直接利用 SteamOS 原厂 `70-steam-jupiter-input.rules` 授予 `deck` 用户的 `/dev/hidraw*` 与 `/dev/uinput` `uaccess` 权限，全部文件落在 `/home/deck/` 下（`~/.local/bin/desk-daemon`、`~/.config/steam-controller-desk/config.json`、`~/.config/systemd/user/desk-mouse.service`），系统更新不丢失；
+- **View 键原生唤起 SteamOS 软键盘**：使用 `--mode blank-deck` 生成 `controller_neptune_desk_mouse_blank.vdf`（标题 `Steam Deck 桌面清零 (DeskMouse 接管)`），禁用其余 26 个 group，仅保留 `View`（`button_menu`）→ `controller_action SHOW_KEYBOARD`。
+
+### 从 Windows 主机一键编译并部署到 Steam Deck
+
+前置条件：本机 WSL（如 `Ubuntu-20.04`）已安装 Rust 与 GCC，且已配置免密 `ssh steamdeck`。
+
+```powershell
+cd C:\src\steam-controller-desk-mouse
+# 完整执行 Linux clippy + 离线测试 + Release 编译 + 上传 + 生成 blank-deck 模板 + 重启服务
+pwsh -File .\scripts\deploy-steamdeck.ps1 -SyncSteamTemplate -RestartService
+```
+
+首次部署后，在 Steam Deck 桌面模式打开 **Steam → 设置 → 控制器 → 桌面布局（Desktop Layout）→ 编辑 → 模板**，选择 **「Steam Deck 桌面清零 (DeskMouse 接管)」** 并应用即可。
+
 ## 已知限制
 
-- **仅面向 2026 款 Steam Controller（`controller_triton`）与 Windows x64**；旧款 `controller_neptune` 未验证。
+- **Windows 端面向 2026 款 Steam Controller（`controller_triton`）与 Windows x64**；**Steam Deck 桌面模式通过 `desk-platform-linux` 面向内置 `controller_neptune`（`28DE:1205`）**。
 - **Steam 共存策略**：默认 `OffWhileSteam` 只要发现 `steam.exe` 就立即放弃手柄，退出后 6 秒才恢复（推荐配 mapped 同步布局）。
   `OffOnlyInGame` 只在 `InGame` 礼让（推荐配 blank 清零布局，否则 Steam 空闲时两套输入会打架）；
   `Manual` 不会自动礼让，可用「暂停接管」手动让出（Steam 与 DeskMouse 同时读手柄可能产生竞争，不推荐日常使用）。

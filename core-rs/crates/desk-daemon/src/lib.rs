@@ -4,3 +4,4 @@ pub mod cli;
 pub mod config_sync_adapter;
 pub mod control;
 pub mod daemon;
+pub mod platform;

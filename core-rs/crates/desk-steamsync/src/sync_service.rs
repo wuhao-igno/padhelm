@@ -17,7 +17,8 @@ use crate::models::{
     AppliedBinding, AppliedTrackpadMode, SteamConfigSetScan, SteamDesktopLayoutReport,
     SteamDesktopLayoutScan, SteamKeyBindingSummary, SteamRegistryHint, SteamSyncProfile,
     SteamSyncResult, SteamTemplateMode, SteamTrackpadMode, BINDING_INPUT_NAMES,
-    BLANK_TEMPLATE_TITLE, TRITON_CONTROLLER_TYPE,
+    BLANK_TEMPLATE_TITLE, NEPTUNE_BLANK_TEMPLATE_TITLE, NEPTUNE_CONTROLLER_TYPE,
+    TRITON_CONTROLLER_TYPE,
 };
 use crate::vdf::{self, VdfNode};
 
@@ -26,6 +27,9 @@ pub const DEFAULT_TEMPLATE_FILE_NAME: &str = "controller_triton_desk_mouse.vdf";
 
 /// 清零模板的默认输出文件名：`<Steam>\controller_base\templates\controller_triton_desk_mouse_blank.vdf`。
 pub const BLANK_TEMPLATE_FILE_NAME: &str = "controller_triton_desk_mouse_blank.vdf";
+
+/// Steam Deck 专用清零模板的默认输出文件名：`<Steam>/controller_base/templates/controller_neptune_desk_mouse_blank.vdf`。
+pub const NEPTUNE_BLANK_TEMPLATE_FILE_NAME: &str = "controller_neptune_desk_mouse_blank.vdf";
 
 /// Steam Controller 桌面配置的 appid。
 pub const DESKTOP_APP_ID: &str = "413080";
@@ -135,7 +139,10 @@ where
         candidates.push(steam_path);
     }
     if let Some(steam_exe) = hint.steam_exe {
+        #[cfg(windows)]
         let replaced = steam_exe.replace('/', "\\");
+        #[cfg(not(windows))]
+        let replaced = steam_exe;
         if let Some(parent) = Path::new(&replaced).parent() {
             candidates.push(parent.to_string_lossy().into_owned());
         }
@@ -155,6 +162,26 @@ where
         candidates.push(p.to_string_lossy().into_owned());
     } else if cfg!(windows) {
         candidates.push(r"C:\Program Files\Steam".to_string());
+    }
+
+    #[cfg(unix)]
+    if let Some(home) = env::var_os("HOME") {
+        let home_path = PathBuf::from(home);
+        candidates.push(
+            home_path
+                .join(".local")
+                .join("share")
+                .join("Steam")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        candidates.push(
+            home_path
+                .join(".steam")
+                .join("steam")
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
 
     for candidate in candidates {
@@ -197,6 +224,14 @@ pub fn generate_blank_template_vdf(
     baseline_vdf_path: Option<&Path>,
 ) -> Result<String, SteamSyncError> {
     Ok(build_blank_template(baseline_vdf_path)?.vdf_text)
+}
+
+/// 生成 Steam Deck（`controller_neptune`）专用桌面清零模板（仅保留 View 键 `button_menu` → `controller_action SHOW_KEYBOARD`，
+/// 其余所有按键/触控板/扳机/摇杆全部 `disabled`）。
+pub fn generate_neptune_blank_template_vdf(
+    baseline_vdf_path: Option<&Path>,
+) -> Result<String, SteamSyncError> {
+    Ok(build_neptune_blank_template(baseline_vdf_path)?.vdf_text)
 }
 
 /// 将生成好的 `triton` 桌面模板同步到 Steam 全局模板目录。
@@ -244,6 +279,15 @@ pub fn sync_template_to_steam(
             };
             build_blank_template(Some(real_baseline))?
         }
+        SteamTemplateMode::BlankNeptuneViewKeyboard => {
+            let Some(real_baseline) = baseline_path else {
+                return Err(SteamSyncError::BaselineNotFound(
+                    "Steam 目录缺少 controller_base/desktop_neptune.vdf 真实基线，无法生成 Steam Deck 清零模板。"
+                        .to_string(),
+                ));
+            };
+            build_neptune_blank_template(Some(real_baseline))?
+        }
         SteamTemplateMode::Mapped => build_template(profile, baseline_path)?,
     };
 
@@ -269,6 +313,9 @@ pub fn sync_template_to_steam(
 
         match mode {
             SteamTemplateMode::BlankPassthrough => verify_blank_template(&read_back)?,
+            SteamTemplateMode::BlankNeptuneViewKeyboard => {
+                verify_neptune_blank_template(&read_back)?
+            }
             SteamTemplateMode::Mapped => {
                 verify_template_against_profile(&read_back, profile, &build.resolved_actions)?
             }
@@ -278,6 +325,9 @@ pub fn sync_template_to_steam(
     let target_str = target_path.to_string_lossy().into_owned();
     let next_step_guide = match mode {
         SteamTemplateMode::BlankPassthrough => build_blank_next_step_guide(&target_path),
+        SteamTemplateMode::BlankNeptuneViewKeyboard => {
+            build_neptune_blank_next_step_guide(&target_path)
+        }
         SteamTemplateMode::Mapped => build_next_step_guide(&target_path, &profile.template_title),
     };
 
@@ -880,6 +930,237 @@ fn build_blank_template(baseline_path: Option<&Path>) -> Result<TemplateBuild, S
         baseline_source: baseline_str.clone(),
         diff_summary: format!("基线：{baseline_str}\n{}", diff_lines.join("\n")),
     })
+}
+
+const NEPTUNE_VIEW_KEYBOARD_BINDING: &str = "controller_action SHOW_KEYBOARD";
+
+fn find_default_active_switch_group_id(root: &VdfNode) -> Option<String> {
+    let default_preset = root
+        .find_all("preset")
+        .filter(|n| n.is_block())
+        .find(|p| p.get_scalar("name") == Some("Default"))?;
+    let bindings = default_preset.find_block("group_source_bindings")?;
+    for child in &bindings.children {
+        if let Some(val) = &child.value {
+            let parts: Vec<&str> = val.split_whitespace().collect();
+            if parts.len() >= 2
+                && parts[0].eq_ignore_ascii_case("switch")
+                && parts[1].eq_ignore_ascii_case("active")
+            {
+                return Some(child.key.clone());
+            }
+        }
+    }
+    None
+}
+
+fn build_neptune_blank_template(
+    baseline_path: Option<&Path>,
+) -> Result<TemplateBuild, SteamSyncError> {
+    let resolved_baseline = resolve_required_real_baseline(baseline_path)?;
+    let mut root = vdf::parse_file(&resolved_baseline)?;
+
+    if root.key != "controller_mappings" {
+        return Err(SteamSyncError::InvalidState(format!(
+            "基线 VDF 的根节点必须是 controller_mappings，实际为 \"{}\"。",
+            root.key
+        )));
+    }
+
+    let old_title = root.get_scalar("title").map(str::to_string);
+    let old_controller_type = root.get_scalar("controller_type").map(str::to_string);
+    let switch_group_id = find_default_active_switch_group_id(&root).ok_or_else(|| {
+        SteamSyncError::InvalidState(
+            "真实 desktop_neptune.vdf 基线的 Default 预设中缺少激活的 switch group，无法保留 View 软键盘键。"
+                .to_string(),
+        )
+    })?;
+
+    root.set_scalar("controller_type", NEPTUNE_CONTROLLER_TYPE);
+    root.set_scalar("title", NEPTUNE_BLANK_TEMPLATE_TITLE);
+
+    for child in &mut root.children {
+        if child.key == "action_layers" && child.is_block() {
+            child.children.clear();
+        }
+    }
+
+    let mut disabled_groups = 0usize;
+    let mut kept_switch_group = false;
+    for child in &mut root.children {
+        if child.key == "group" && child.is_block() {
+            let is_target_switch = child.get_scalar("id") == Some(switch_group_id.as_str());
+            if is_target_switch {
+                kept_switch_group = true;
+                child.set_scalar("mode", "switches");
+                child.children.retain(|c| {
+                    !(c.is_block()
+                        && (c.key == "inputs" || c.key == "settings" || c.key == "gameactions"))
+                });
+                let mut inputs = VdfNode::block("inputs");
+                inputs.children.push(create_activator_input(
+                    "button_menu",
+                    "Full_Press",
+                    NEPTUNE_VIEW_KEYBOARD_BINDING,
+                ));
+                child.children.push(inputs);
+            } else {
+                disabled_groups += 1;
+                child.set_scalar("mode", "disabled");
+                child.children.retain(|c| {
+                    !(c.is_block()
+                        && (c.key == "inputs" || c.key == "settings" || c.key == "gameactions"))
+                });
+            }
+        }
+    }
+
+    if !kept_switch_group {
+        return Err(SteamSyncError::InvalidState(format!(
+            "真实基线中未找到 Default 预设指向的 switch group {switch_group_id}。"
+        )));
+    }
+
+    {
+        let settings = root.get_or_add_block("settings");
+        settings.set_scalar("left_trackpad_mode", "0");
+        settings.set_scalar("right_trackpad_mode", "0");
+    }
+
+    let vdf_text = vdf::serialize(&root);
+    let reparsed = vdf::parse(&vdf_text).map_err(|err| {
+        SteamSyncError::VerificationFailed(format!(
+            "生成后的 Steam Deck 清零 VDF 文本无法重新解析：{err}"
+        ))
+    })?;
+
+    if !reparsed.deep_equals(&root) {
+        return Err(SteamSyncError::VerificationFailed(
+            "生成后的 Steam Deck 清零 VDF 文本往返解析后与内存 AST 不一致。".to_string(),
+        ));
+    }
+
+    verify_neptune_blank_template(&reparsed)?;
+
+    let baseline_str = resolved_baseline.to_string_lossy().into_owned();
+    let applied_bindings = vec![AppliedBinding::new(
+        "View",
+        "switch",
+        switch_group_id.clone(),
+        "button_menu",
+        "SystemAction:ToggleTouchKeyboard",
+        NEPTUNE_VIEW_KEYBOARD_BINDING,
+    )];
+    let diff_lines = [
+        format!(
+            "[字段] controller_type：{} → {NEPTUNE_CONTROLLER_TYPE}",
+            old_controller_type.as_deref().unwrap_or("(缺失)")
+        ),
+        format!(
+            "[字段] title：{} → {NEPTUNE_BLANK_TEMPLATE_TITLE}",
+            old_title.as_deref().unwrap_or("(缺失)")
+        ),
+        format!(
+            "[清零] 其余 {disabled_groups} 个 group 全部 mode → disabled 且删除 inputs/settings/gameactions"
+        ),
+        format!(
+            "[保留] group {switch_group_id}（switch）仅保留 View 键（button_menu）→ {NEPTUNE_VIEW_KEYBOARD_BINDING}（唤起 SteamOS 虚拟键盘）"
+        ),
+        "[清零] action_layers 已清空；settings.left_trackpad_mode=0、right_trackpad_mode=0"
+            .to_string(),
+        "[校验] 全树仅存在 1 个 binding（View 唤起软键盘），其余输入 0 输出".to_string(),
+    ];
+
+    Ok(TemplateBuild {
+        root,
+        vdf_text,
+        resolved_actions: HashMap::new(),
+        applied_bindings,
+        trackpad_modes: Vec::new(),
+        warnings: Vec::new(),
+        baseline_source: baseline_str.clone(),
+        diff_summary: format!("基线：{baseline_str}\n{}", diff_lines.join("\n")),
+    })
+}
+
+fn verify_neptune_blank_template(root: &VdfNode) -> Result<(), SteamSyncError> {
+    if root.key != "controller_mappings" {
+        return Err(SteamSyncError::VerificationFailed(
+            "Steam Deck 清零校验失败：根节点不是 controller_mappings。".to_string(),
+        ));
+    }
+    if root.get_scalar("controller_type") != Some(NEPTUNE_CONTROLLER_TYPE) {
+        return Err(SteamSyncError::VerificationFailed(
+            "Steam Deck 清零校验失败：controller_type 不是 controller_neptune。".to_string(),
+        ));
+    }
+    if root.get_scalar("title") != Some(NEPTUNE_BLANK_TEMPLATE_TITLE) {
+        return Err(SteamSyncError::VerificationFailed(format!(
+            "Steam Deck 清零校验失败：title 应为 \"{NEPTUNE_BLANK_TEMPLATE_TITLE}\"。"
+        )));
+    }
+    let switch_group_id = find_default_active_switch_group_id(root).ok_or_else(|| {
+        SteamSyncError::VerificationFailed(
+            "Steam Deck 清零校验失败：Default 预设缺少 switch active group。".to_string(),
+        )
+    })?;
+
+    let mut binding_values = Vec::new();
+    for group in root.find_all("group").filter(|n| n.is_block()) {
+        let gid = group.get_scalar("id").unwrap_or("(无 id)");
+        if gid == switch_group_id {
+            if !group
+                .get_scalar("mode")
+                .is_some_and(|m| m.eq_ignore_ascii_case("switches"))
+            {
+                return Err(SteamSyncError::VerificationFailed(format!(
+                    "Steam Deck 清零校验失败：switch group {gid} 的 mode 应为 switches。"
+                )));
+            }
+            let inputs = group.find_block("inputs").ok_or_else(|| {
+                SteamSyncError::VerificationFailed(format!(
+                    "Steam Deck 清零校验失败：switch group {gid} 缺少 inputs 块。"
+                ))
+            })?;
+            if inputs.children.len() != 1 || inputs.children[0].key != "button_menu" {
+                return Err(SteamSyncError::VerificationFailed(format!(
+                    "Steam Deck 清零校验失败：switch group {gid} 只能保留 button_menu 一个输入。"
+                )));
+            }
+            for node in group.descendants() {
+                if node.key.eq_ignore_ascii_case("binding") {
+                    if let Some(v) = &node.value {
+                        binding_values.push(v.clone());
+                    }
+                }
+            }
+        } else {
+            if !group
+                .get_scalar("mode")
+                .is_some_and(|m| m.eq_ignore_ascii_case("disabled"))
+            {
+                return Err(SteamSyncError::VerificationFailed(format!(
+                    "Steam Deck 清零校验失败：group {gid} 的 mode 应为 disabled。"
+                )));
+            }
+            if group.find_block("inputs").is_some()
+                || group.find_block("settings").is_some()
+                || group.find_block("gameactions").is_some()
+            {
+                return Err(SteamSyncError::VerificationFailed(format!(
+                    "Steam Deck 清零校验失败：group {gid} 仍残留 inputs/settings/gameactions。"
+                )));
+            }
+        }
+    }
+
+    if binding_values != [NEPTUNE_VIEW_KEYBOARD_BINDING] {
+        return Err(SteamSyncError::VerificationFailed(format!(
+            "Steam Deck 清零校验失败：期望全树仅有唯一绑定 {NEPTUNE_VIEW_KEYBOARD_BINDING}，实际为 {binding_values:?}。"
+        )));
+    }
+
+    Ok(())
 }
 
 fn resolve_required_real_baseline(baseline_vdf_path: Option<&Path>) -> Result<PathBuf, SteamSyncError> {
@@ -1555,6 +1836,9 @@ fn normalize_output_file_name(
     let Some(raw) = output_file_name.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(match mode {
             SteamTemplateMode::BlankPassthrough => BLANK_TEMPLATE_FILE_NAME.to_string(),
+            SteamTemplateMode::BlankNeptuneViewKeyboard => {
+                NEPTUNE_BLANK_TEMPLATE_FILE_NAME.to_string()
+            }
             SteamTemplateMode::Mapped => DEFAULT_TEMPLATE_FILE_NAME.to_string(),
         });
     };
@@ -1651,6 +1935,21 @@ fn build_blank_next_step_guide(target_path: &Path) -> Vec<String> {
             .to_string(),
         "4. 清零布局禁用全部 group 的输入输出、只保留骨架；本工具只写 controller_base\\templates\\，不会改 413080 的云同步 autosave。"
             .to_string(),
+    ]
+}
+
+fn build_neptune_blank_next_step_guide(target_path: &Path) -> Vec<String> {
+    let file_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(NEPTUNE_BLANK_TEMPLATE_FILE_NAME);
+    vec![
+        "1. 在 Steam Deck 桌面模式打开 Steam → 设置 → 控制器 → 桌面布局（Desktop Layout）→ 编辑。".to_string(),
+        format!(
+            "2. 点击当前布局名称 → 模板（Templates）→ 选择 “{NEPTUNE_BLANK_TEMPLATE_TITLE}”（文件 {file_name}）并应用。"
+        ),
+        "3. 该模板禁用其余所有手柄输入交给 desk-daemon 接管，仅保留 View（双框键）唤起 SteamOS 虚拟键盘；软键盘弹出或进入大屏幕/游戏时 desk-daemon 自动礼让。".to_string(),
+        "4. 本工具只写入 controller_base/templates/，不会直接修改 413080 云同步 autosave。".to_string(),
     ]
 }
 

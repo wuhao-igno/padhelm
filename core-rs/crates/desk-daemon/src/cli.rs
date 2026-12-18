@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use desk_core::coexistence::{SteamProbe, SteamProbeResult, SteamState};
+use desk_core::coexistence::{SteamProbeResult, SteamState};
 use desk_core::config::{
     ActionBinding, ActionKind, AppConfig, AudioHapticsConfig, ConfigMigrations, ConfigStore,
     ConfigStoreError, ConfigValidator, DefaultConfig, SteamCoexistenceMode, SystemActionType,
@@ -15,16 +15,6 @@ use desk_core::input::{
     ControllerButtonCatalog, InputBackendKind, KeyNameCatalog, MouseButtonKind, TouchpadState,
 };
 use desk_core::runtime::{RuntimeStatus, RuntimeStatusStore};
-use desk_platform_win::audio_haptics::{AudioHapticsManager, AudioHapticsStatus};
-use desk_platform_win::autostart::ScheduledTaskAutoStart;
-use desk_platform_win::paths::{
-    default_config_path, default_executable_path, default_status_path, normalize_absolute_path,
-    status_path_for_config,
-};
-use desk_platform_win::process::{is_current_process_administrator, is_pid_alive};
-use desk_platform_win::sdl3::{probe_controllers, ControllerProbeResult};
-use desk_platform_win::steam_probe::{read_steam_registry_hint, WinSteamProcessProbe};
-use desk_platform_win::vhf_client::{probe_vhf_interface, VhfInterfaceProbeResult};
 use desk_steamsync::{
     detect_steam_install_dir_with, inspect_current_desktop_layouts, sync_template_to_steam,
     SteamDesktopLayoutReport, SteamRegistryHint, SteamSyncError, SteamTemplateMode,
@@ -34,6 +24,11 @@ use serde_json::{json, Map, Value};
 
 use crate::config_sync_adapter::{adapt_config, SUPPORTED_SLOTS};
 use crate::daemon::{run_daemon, DaemonOptions};
+use crate::platform::{
+    self, default_config_path, default_status_path, normalize_absolute_path,
+    status_path_for_config, AudioHapticsStatus, ControllerProbeResult, VhfInterfaceProbeResult,
+    AUTOSTART_TASK_NAME, VIRTUAL_HID_BACKEND_KIND,
+};
 
 /// 二进制名称与版本常数。
 pub const TOOL_NAME: &str = "desk-daemon";
@@ -64,60 +59,59 @@ pub struct RealCliEnv;
 
 impl CliEnv for RealCliEnv {
     fn probe_steam(&self) -> Result<SteamProbeResult, String> {
-        let mut probe = WinSteamProcessProbe;
-        Ok(probe.probe())
+        platform::probe_steam()
     }
 
     fn read_steam_registry_hint(&self) -> SteamRegistryHint {
-        read_steam_registry_hint()
+        platform::read_steam_registry_hint()
     }
 
     fn probe_virtual_hid(&self) -> Result<VhfInterfaceProbeResult, String> {
-        Ok(probe_vhf_interface())
+        platform::probe_virtual_hid()
     }
 
     fn is_pid_alive(&self, pid: u32) -> bool {
-        is_pid_alive(pid)
+        platform::is_pid_alive(pid)
     }
 
     fn is_autostart_enabled(&self, exe_path: &Path) -> Result<bool, String> {
-        ScheduledTaskAutoStart::new(exe_path)?.is_enabled()
+        platform::is_autostart_enabled(exe_path)
     }
 
     fn build_autostart_xml(&self, exe_path: &Path) -> Result<String, String> {
-        Ok(ScheduledTaskAutoStart::new(exe_path)?.build_task_xml())
+        platform::build_autostart_xml(exe_path)
     }
 
     fn enable_autostart(&self, exe_path: &Path) -> Result<(), String> {
-        ScheduledTaskAutoStart::new(exe_path)?.enable()
+        platform::enable_autostart(exe_path)
     }
 
     fn disable_autostart(&self, exe_path: &Path) -> Result<(), String> {
-        ScheduledTaskAutoStart::new(exe_path)?.disable()
+        platform::disable_autostart(exe_path)
     }
 
     fn is_administrator(&self) -> bool {
-        is_current_process_administrator()
+        platform::is_current_process_administrator()
     }
 
     fn default_exe_path(&self) -> Result<PathBuf, String> {
-        default_executable_path().map_err(|e| format!("无法获取当前程序路径：{e}"))
+        platform::default_executable_path().map_err(|e| format!("无法获取当前程序路径：{e}"))
     }
 
     fn get_audio_haptics_status(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        AudioHapticsManager::new().get_status(config)
+        platform::get_audio_haptics_status(config)
     }
 
     fn start_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        AudioHapticsManager::new().start(config)
+        platform::start_audio_haptics(config)
     }
 
     fn stop_audio_haptics(&self, config: &AudioHapticsConfig) -> AudioHapticsStatus {
-        AudioHapticsManager::new().stop(config)
+        platform::stop_audio_haptics(config)
     }
 
     fn probe_controllers(&self, seconds: f64) -> ControllerProbeResult {
-        probe_controllers(seconds)
+        platform::probe_controllers(seconds)
     }
 
     fn run_daemon(&self, options: DaemonOptions) -> Result<(), String> {
@@ -695,7 +689,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                 if vhf_probe.can_open_control {
                     if let Some(ver) = vhf_probe.version {
                         (
-                            format!("{:?}", InputBackendKind::VhfVirtualHid),
+                            format!("{:?}", VIRTUAL_HID_BACKEND_KIND),
                             true,
                             Some(ver.version_text()),
                             None,
@@ -755,7 +749,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                 "configError": config_error,
                 "bindingsCount": bindings_count,
                 "autoStartEnabled": auto_start_enabled,
-                "autoStartTaskName": ScheduledTaskAutoStart::DEFAULT_TASK_NAME,
+                "autoStartTaskName": AUTOSTART_TASK_NAME,
                 "autoStartExePath": default_exe_path,
                 "autoStartError": auto_start_error,
             }));
@@ -874,7 +868,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
         let _ = writeln!(
             self.stdout,
             "计划任务自启（{}）：{}",
-            ScheduledTaskAutoStart::DEFAULT_TASK_NAME,
+            AUTOSTART_TASK_NAME,
             if auto_start_enabled { "已启用" } else { "未启用" }
         );
         if let Some(ref exe) = default_exe_path {
@@ -1489,7 +1483,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
 
         let resolved_root = resolve_steam_root_from_target(&result.target_path);
         let mut warnings = Vec::new();
-        if template_mode != SteamTemplateMode::BlankPassthrough {
+        if template_mode == SteamTemplateMode::Mapped {
             for w in &adaptation.warnings {
                 if !w.trim().is_empty() && !warnings.contains(w) {
                     warnings.push(w.clone());
@@ -1571,10 +1565,12 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             let _ = writeln!(
                 self.stdout,
                 "模板模式：{}",
-                if result.template_mode == SteamTemplateMode::BlankPassthrough {
-                    "blank（全清零透传，配仅游戏时礼让）"
-                } else {
-                    "mapped（同步布局，配开 Steam 即礼让）"
+                match result.template_mode {
+                    SteamTemplateMode::BlankPassthrough => "blank（全清零透传，配仅游戏时礼让）",
+                    SteamTemplateMode::BlankNeptuneViewKeyboard => {
+                        "blank-deck（Steam Deck 清零，仅保留 View 唤起软键盘）"
+                    }
+                    SteamTemplateMode::Mapped => "mapped（同步布局，配开 Steam 即礼让）",
                 }
             );
             let _ = writeln!(
@@ -1751,15 +1747,11 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                         "ok": true,
                         "command": "autostart status",
                         "enabled": enabled,
-                        "taskName": ScheduledTaskAutoStart::DEFAULT_TASK_NAME,
+                        "taskName": AUTOSTART_TASK_NAME,
                         "exePath": exe_str,
                     }));
                 } else {
-                    let _ = writeln!(
-                        self.stdout,
-                        "计划任务：{}",
-                        ScheduledTaskAutoStart::DEFAULT_TASK_NAME
-                    );
+                    let _ = writeln!(self.stdout, "计划任务：{AUTOSTART_TASK_NAME}");
                     let _ = writeln!(
                         self.stdout,
                         "是否启用：{}",
@@ -1778,7 +1770,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                     self.write_json(&json!({
                         "ok": true,
                         "command": "autostart xml",
-                        "taskName": ScheduledTaskAutoStart::DEFAULT_TASK_NAME,
+                        "taskName": AUTOSTART_TASK_NAME,
                         "exePath": exe_str,
                         "xml": xml,
                     }));
@@ -1826,17 +1818,13 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                         "ok": true,
                         "command": format!("autostart {}", if enable { "on" } else { "off" }),
                         "enabled": enable,
-                        "taskName": ScheduledTaskAutoStart::DEFAULT_TASK_NAME,
+                        "taskName": AUTOSTART_TASK_NAME,
                         "exePath": exe_str,
                         "message": message,
                     }));
                 } else {
                     let _ = writeln!(self.stdout, "{message}");
-                    let _ = writeln!(
-                        self.stdout,
-                        "计划任务：{}",
-                        ScheduledTaskAutoStart::DEFAULT_TASK_NAME
-                    );
+                    let _ = writeln!(self.stdout, "计划任务：{AUTOSTART_TASK_NAME}");
                     let _ = writeln!(self.stdout, "主程序路径：{exe_str}");
                 }
                 Ok(0)
@@ -2480,10 +2468,14 @@ fn parse_steam_template_mode(raw: &str) -> Result<SteamTemplateMode, CliErr> {
         Ok(SteamTemplateMode::Mapped)
     } else if trimmed.eq_ignore_ascii_case("blank") {
         Ok(SteamTemplateMode::BlankPassthrough)
+    } else if trimmed.eq_ignore_ascii_case("blank-deck")
+        || trimmed.eq_ignore_ascii_case("blank-neptune")
+    {
+        Ok(SteamTemplateMode::BlankNeptuneViewKeyboard)
     } else {
         Err(CliErr::usage(
             "invalid_config_value",
-            format!("sync-steam --mode 只接受 mapped 或 blank，实际为“{raw}”。"),
+            format!("sync-steam --mode 只接受 mapped、blank 或 blank-deck，实际为“{raw}”。"),
         ))
     }
 }

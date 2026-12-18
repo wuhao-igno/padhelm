@@ -16,10 +16,22 @@ name = "desk-daemon"
 version = "2.0.0"
 dependencies = [
  "desk-core",
+ "desk-platform-linux",
  "desk-platform-win",
  "desk-steamsync",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "desk-platform-linux"
+version = "2.0.0"
+dependencies = [
+ "desk-core",
+ "desk-steamsync",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

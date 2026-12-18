@@ -1013,3 +1013,46 @@ fn readonly_local_steam_controller_base_and_desktop_inspection() {
         );
     }
 }
+
+#[test]
+fn neptune_blank_template_disables_all_except_view_show_keyboard() {
+    use desk_steamsync::{
+        generate_neptune_blank_template_vdf, sync_template_to_steam, SteamSyncProfile,
+        SteamTemplateMode, NEPTUNE_BLANK_TEMPLATE_FILE_NAME, NEPTUNE_BLANK_TEMPLATE_TITLE,
+        NEPTUNE_CONTROLLER_TYPE,
+    };
+
+    let tmp = TempDirGuard::new("neptune-blank");
+    let controller_base = tmp.path.join("controller_base");
+    fs::create_dir_all(&controller_base).unwrap();
+    let baseline_path = controller_base.join("desktop_neptune.vdf");
+
+    // 复用内置最小合法基线作为测试用真实基线样本（包含 group 7 switch active）
+    let sample = desk_steamsync::builtin_baseline::create();
+    fs::write(&baseline_path, vdf::serialize(&sample)).unwrap();
+
+    let vdf_text = generate_neptune_blank_template_vdf(Some(&baseline_path))
+        .expect("应成功生成 Steam Deck 清零模板");
+    let parsed = vdf::parse(&vdf_text).unwrap();
+    assert_eq!(parsed.get_scalar("controller_type"), Some(NEPTUNE_CONTROLLER_TYPE));
+    assert_eq!(parsed.get_scalar("title"), Some(NEPTUNE_BLANK_TEMPLATE_TITLE));
+
+    // 通过 sync_template_to_steam 写入并回读校验
+    let result = sync_template_to_steam(
+        &SteamSyncProfile::default(),
+        false,
+        Some(&tmp.path),
+        None,
+        SteamTemplateMode::BlankNeptuneViewKeyboard,
+    )
+    .expect("sync_template_to_steam(BlankNeptuneViewKeyboard) 应成功");
+    assert!(result.written);
+    assert!(result.verified);
+    assert!(result.target_path.ends_with(NEPTUNE_BLANK_TEMPLATE_FILE_NAME));
+    assert_eq!(result.applied_bindings.len(), 1);
+    assert_eq!(result.applied_bindings[0].input, "View");
+    assert_eq!(
+        result.applied_bindings[0].binding_text,
+        "controller_action SHOW_KEYBOARD"
+    );
+}

@@ -75,6 +75,8 @@ pub enum InputBackendKind {
     Win32SendInput = 0,
     /// 基于 VHF（Virtual HID Framework）的复合虚拟 HID 驱动后端（绕过 LLKHF_INJECTED 与 UIPI）。
     VhfVirtualHid = 1,
+    /// Linux / SteamOS 内核 `/dev/uinput` 复合虚拟鼠键后端（原生支持 Wayland / Xwayland 与高分辨率 2D 滚轮）。
+    LinuxUinput = 2,
 }
 
 /// 输入注入抽象：真实实现为 Win32 / VHF 复合注入器，离线单测使用 Mock。

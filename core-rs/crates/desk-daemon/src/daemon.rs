@@ -12,14 +12,31 @@ use desk_core::clock::{format_utc_iso8601, Clock, SystemClock};
 use desk_core::coexistence::SteamWatcher;
 use desk_core::config::{ConfigStore, SteamCoexistenceMode};
 use desk_core::input::radial::{IRadialMenuHost, NullRadialMenuHost};
-use desk_core::input::vhf::CompositeInputInjector;
 use desk_core::runtime::{DeskMouseEngine, DeskMouseEngineOptions, RuntimeStatusStore};
+
+#[cfg(windows)]
+use desk_core::input::vhf::CompositeInputInjector;
+#[cfg(windows)]
 use desk_platform_win::process::install_console_ctrl_handler;
+#[cfg(windows)]
 use desk_platform_win::sdl3::Sdl3ControllerBackend;
+#[cfg(windows)]
 use desk_platform_win::steam_probe::WinSteamProcessProbe;
+#[cfg(windows)]
 use desk_platform_win::timer::HighResolutionTimerGuard;
+#[cfg(windows)]
 use desk_platform_win::vhf_client::WinVhfHidClient;
+#[cfg(windows)]
 use desk_platform_win::win32_injector::Win32InputInjector;
+
+#[cfg(target_os = "linux")]
+use desk_platform_linux::neptune_hid::NeptuneHidBackend;
+#[cfg(target_os = "linux")]
+use desk_platform_linux::process::install_signal_handler;
+#[cfg(target_os = "linux")]
+use desk_platform_linux::steam_probe::LinuxSteamProbe;
+#[cfg(target_os = "linux")]
+use desk_platform_linux::uinput_injector::LinuxUinputInjector;
 
 use crate::control::{
     spawn_control_reader, ControlChannelMsg, ControlCommand, ControlEvent, LogLevel,
@@ -137,20 +154,39 @@ impl ConfigFileWatcher {
 
 /// 运行原生守护进程主循环直到收到退出信号、`shutdown` 命令或 `stdin` EOF。
 pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
+    #[cfg(windows)]
     let _timer_guard = HighResolutionTimerGuard::begin_1ms();
 
     let stop_requested = Arc::new(AtomicBool::new(false));
     let cleanup_done = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
     let _ctrl_guard = install_console_ctrl_handler(stop_requested.clone(), cleanup_done.clone());
+    #[cfg(target_os = "linux")]
+    let _ctrl_guard = install_signal_handler(stop_requested.clone());
 
     let config_store = ConfigStore::new(&options.config_path);
     let status_store_engine = RuntimeStatusStore::new(&options.status_path);
     let status_store_heartbeat = RuntimeStatusStore::new(&options.status_path);
 
-    let backend = Sdl3ControllerBackend::new(None);
-    let haptic_feedback = backend.haptic_feedback_trait();
-    let injector = CompositeInputInjector::new(WinVhfHidClient::new(), Win32InputInjector::new());
-    let steam_watcher = SteamWatcher::new(WinSteamProcessProbe, SteamCoexistenceMode::OffWhileSteam);
+    #[cfg(windows)]
+    let (backend, haptic_feedback, injector, steam_watcher) = {
+        let backend = Sdl3ControllerBackend::new(None);
+        let haptic_feedback = backend.haptic_feedback_trait();
+        let injector = CompositeInputInjector::new(WinVhfHidClient::new(), Win32InputInjector::new());
+        let steam_watcher =
+            SteamWatcher::new(WinSteamProcessProbe, SteamCoexistenceMode::OffWhileSteam);
+        (backend, haptic_feedback, injector, steam_watcher)
+    };
+
+    #[cfg(target_os = "linux")]
+    let (backend, haptic_feedback, injector, steam_watcher) = {
+        let backend = NeptuneHidBackend::new();
+        let haptic_feedback = backend.haptic_feedback_trait();
+        let injector = LinuxUinputInjector::new();
+        let steam_watcher =
+            SteamWatcher::new(LinuxSteamProbe::new(), SteamCoexistenceMode::OffOnlyInGame);
+        (backend, haptic_feedback, injector, steam_watcher)
+    };
 
     let sink: Option<Arc<NdjsonEventSink<Stdout>>> = if options.control_stdin {
         Some(Arc::new(NdjsonEventSink::new(io::stdout())))
@@ -321,10 +357,17 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
                 break;
             }
             let remaining = next_tick - now_wait;
-            if remaining > Duration::from_millis(2) {
-                std::thread::sleep(remaining - Duration::from_millis(1));
-            } else {
-                std::thread::yield_now();
+            #[cfg(target_os = "linux")]
+            {
+                std::thread::sleep(remaining);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if remaining > Duration::from_millis(2) {
+                    std::thread::sleep(remaining - Duration::from_millis(1));
+                } else {
+                    std::thread::yield_now();
+                }
             }
         }
     }

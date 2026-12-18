@@ -34,6 +34,19 @@ pub const PULSE_SIDE_LEFT_TRACKPAD: u8 = 0x01;
 /// `0x81` 的 side：双触控板。
 pub const PULSE_SIDE_BOTH_TRACKPADS: u8 = 0x02;
 
+/// Steam Deck（Neptune `28DE:1205`）触觉 Feature Report 命令 ID（`ID_TRIGGER_HAPTIC_CMD`）。
+pub const NEPTUNE_HAPTIC_COMMAND_ID: u8 = 0xEA;
+/// Steam Deck（Neptune）`HIDIOCSFEATURE` 完整缓冲长度：1 字节 Report ID（`0x00`）+ 64 字节 Feature Report。
+pub const NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH: usize = 65;
+/// `MsgTriggerHaptic` 载荷长度（19 字节，与 SDL3 `controller_structs.h` 对齐）。
+pub const NEPTUNE_HAPTIC_PAYLOAD_LENGTH: u8 = 19;
+/// Neptune `0xEA` 的 side：左触控板（注意：与 Triton `0x82` 不同！）。
+pub const NEPTUNE_SIDE_LEFT_TRACKPAD: u8 = 0x01;
+/// Neptune `0xEA` 的 side：右触控板。
+pub const NEPTUNE_SIDE_RIGHT_TRACKPAD: u8 = 0x02;
+/// Neptune `0xEA` 的 side：双触控板。
+pub const NEPTUNE_SIDE_BOTH_TRACKPADS: u8 = 0x03;
+
 /// 计算强度对应的 `gain_db`（有符号 int8）：Low = -6 dB、Medium = -3 dB、High = 0 dB。
 pub const fn get_gain_db(strength: TrackpadHapticStrength) -> i8 {
     match strength {
@@ -105,6 +118,35 @@ pub fn build_trackpad_pulse_report(
     ]
 }
 
+/// 把逻辑左右侧换算成 Steam Deck Neptune `0xEA` 触觉命令的 side 字节（1=左，2=右）。
+pub const fn get_neptune_side(side: TrackpadSide) -> u8 {
+    match side {
+        TrackpadSide::Left => NEPTUNE_SIDE_LEFT_TRACKPAD,
+        TrackpadSide::Right => NEPTUNE_SIDE_RIGHT_TRACKPAD,
+    }
+}
+
+/// 打包 Steam Deck Neptune（`28DE:1205`）65 字节 `HIDIOCSFEATURE` 触觉命令报告（`0xEA ID_TRIGGER_HAPTIC_CMD`）。
+///
+/// 布局：`[0]=0x00 (HID report id)`、`[1]=0xEA`、`[2]=19 (MsgTriggerHaptic len)`、
+/// `[3]=side (1=L, 2=R, 3=Both)`、`[4]=cmd (1=TICK, 2=CLICK)`、`[5]=ui_intensity (0=default)`、
+/// `[6]=dBgain (i8)`，其余字节填 0。
+pub const fn build_neptune_haptic_feature_report(
+    neptune_side: u8,
+    cmd: u8,
+    gain_db: i8,
+) -> [u8; NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH] {
+    let mut report = [0u8; NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH];
+    report[0] = 0x00;
+    report[1] = NEPTUNE_HAPTIC_COMMAND_ID;
+    report[2] = NEPTUNE_HAPTIC_PAYLOAD_LENGTH;
+    report[3] = neptune_side;
+    report[4] = cmd;
+    report[5] = 0; // HAPTIC_INTENSITY_SYSTEM / default
+    report[6] = gain_db as u8;
+    report
+}
+
 /// 触觉反馈请求的种类；数值越大优先级越高。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TrackpadHapticPulseKind {
@@ -157,7 +199,7 @@ impl TrackpadHapticPulse {
         }
     }
 
-    /// 将当前请求打包为 4 字节 `0x82` 报告。
+    /// 将当前请求打包为 4 字节 Triton `0x82` 报告。
     pub const fn to_report(&self) -> [u8; HAPTIC_COMMAND_REPORT_LENGTH] {
         match self.kind {
             TrackpadHapticPulseKind::ClickStrong => {
@@ -165,6 +207,22 @@ impl TrackpadHapticPulse {
             }
             TrackpadHapticPulseKind::RadialSelection => build_radial_selection_report(self.strength),
             TrackpadHapticPulseKind::Tick => build_trackpad_command_report(self.side, self.strength),
+        }
+    }
+
+    /// 将当前请求打包为 65 字节 Steam Deck Neptune `0xEA` `HIDIOCSFEATURE` 报告。
+    pub const fn to_neptune_feature_report(&self) -> [u8; NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH] {
+        let gain = get_gain_db(self.strength);
+        match self.kind {
+            TrackpadHapticPulseKind::ClickStrong => {
+                build_neptune_haptic_feature_report(get_neptune_side(self.side), COMMAND_CLICK_STRONG, gain)
+            }
+            TrackpadHapticPulseKind::RadialSelection => {
+                build_neptune_haptic_feature_report(NEPTUNE_SIDE_BOTH_TRACKPADS, COMMAND_CLICK, gain)
+            }
+            TrackpadHapticPulseKind::Tick => {
+                build_neptune_haptic_feature_report(get_neptune_side(self.side), COMMAND_CLICK, gain)
+            }
         }
     }
 }

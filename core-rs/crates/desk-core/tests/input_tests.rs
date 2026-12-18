@@ -1007,3 +1007,66 @@ fn sdl_physical_controller_whitelist_excludes_0x11ff_and_virtual_gamepad() {
     assert_eq!(normalize_trigger(i16::MAX), 1.0);
     assert_eq!(normalize_stick(i16::MIN), -1.0);
 }
+
+#[test]
+fn neptune_haptic_feature_report_and_steam_chord_guard() {
+    use desk_core::input::{
+        is_physical_steam_deck, TrackpadHapticPulse, NEPTUNE_HAPTIC_COMMAND_ID,
+        NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH, NEPTUNE_HAPTIC_PAYLOAD_LENGTH,
+        NEPTUNE_SIDE_BOTH_TRACKPADS, NEPTUNE_SIDE_LEFT_TRACKPAD, NEPTUNE_SIDE_RIGHT_TRACKPAD,
+        STEAM_DECK_PRODUCT_ID,
+    };
+
+    assert!(is_physical_steam_deck(VALVE_VENDOR_ID, STEAM_DECK_PRODUCT_ID));
+    assert!(!is_physical_steam_deck(VALVE_VENDOR_ID, 0x1304));
+
+    let tick_l = TrackpadHapticPulse::tick(TrackpadSide::Left, TrackpadHapticStrength::Medium)
+        .to_neptune_feature_report();
+    assert_eq!(tick_l.len(), NEPTUNE_HAPTIC_FEATURE_REPORT_LENGTH);
+    assert_eq!(tick_l[0], 0x00);
+    assert_eq!(tick_l[1], NEPTUNE_HAPTIC_COMMAND_ID);
+    assert_eq!(tick_l[2], NEPTUNE_HAPTIC_PAYLOAD_LENGTH);
+    assert_eq!(tick_l[3], NEPTUNE_SIDE_LEFT_TRACKPAD);
+    assert_eq!(tick_l[4], 0x01); // TICK
+    assert_eq!(tick_l[6], (-3i8) as u8);
+
+    let click_r =
+        TrackpadHapticPulse::click_strong(TrackpadSide::Right, TrackpadHapticStrength::High)
+            .to_neptune_feature_report();
+    assert_eq!(click_r[3], NEPTUNE_SIDE_RIGHT_TRACKPAD);
+    assert_eq!(click_r[4], 0x02); // CLICK
+    assert_eq!(click_r[6], 0u8);
+
+    let radial =
+        TrackpadHapticPulse::radial_selection(TrackpadHapticStrength::Low).to_neptune_feature_report();
+    assert_eq!(radial[3], NEPTUNE_SIDE_BOTH_TRACKPADS);
+    assert_eq!(radial[4], 0x01);
+    assert_eq!(radial[6], (-6i8) as u8);
+
+    // 验证未绑定 Steam 键时，按住 Steam + X（Guide Chord）不会触发 X 键映射且会安全释放已按动作
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut injector = RecordingInjector::default();
+
+    mapper.process(
+        &connected(ControllerButton::A, TouchpadState::UP, TouchpadState::UP),
+        &mut injector,
+    );
+    assert!(mapper.pressed_keys().contains(&VirtualKeyCode::Return));
+
+    mapper.process(
+        &connected(
+            ControllerButton::STEAM | ControllerButton::X,
+            TouchpadState::UP,
+            TouchpadState::UP,
+        ),
+        &mut injector,
+    );
+    assert!(mapper.pressed_keys().is_empty());
+    assert!(
+        !injector
+            .key_events
+            .iter()
+            .any(|&(vk, down)| vk == VirtualKeyCode::RightControl && down),
+        "按住 Steam 组合键时不应注入 X 键（RightControl）"
+    );
+}
