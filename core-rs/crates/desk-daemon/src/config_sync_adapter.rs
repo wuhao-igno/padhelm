@@ -92,6 +92,7 @@ impl ConfigSyncAdaptation {
 pub fn format_canonical_action(binding: &ActionBinding) -> String {
     match binding.kind() {
         ActionKind::Key => format!("Key:{}", binding.value()),
+        ActionKind::KeyCombo => format!("KeyCombo:{}", binding.value_string()),
         ActionKind::MouseButton => format!("MouseButton:{}", binding.value()),
         ActionKind::SystemAction => format!("SystemAction:{}", binding.value()),
         ActionKind::None => "None".to_string(),

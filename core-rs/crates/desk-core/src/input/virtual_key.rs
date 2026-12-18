@@ -271,8 +271,16 @@ fn catalog() -> &'static CatalogData {
         add(VirtualKeyCode::Insert, "Insert", &["Ins"]);
         add(VirtualKeyCode::Delete, "Delete", &["Del"]);
 
-        add(VirtualKeyCode::LeftWindows, "LeftWindows", &["LWin", "LeftWin", "Win"]);
-        add(VirtualKeyCode::RightWindows, "RightWindows", &["RWin", "RightWin"]);
+        add(
+            VirtualKeyCode::LeftWindows,
+            "LeftWindows",
+            &["LWin", "LeftWin", "Win", "LeftCommand", "LCommand", "LCmd", "Command", "Cmd"],
+        );
+        add(
+            VirtualKeyCode::RightWindows,
+            "RightWindows",
+            &["RWin", "RightWin", "RightCommand", "RCommand", "RCmd"],
+        );
         add(VirtualKeyCode::Apps, "Apps", &["AppsKey", "Application"]);
 
         let numpads: [(VirtualKeyCode, &'static str, &'static str); 10] = [
@@ -304,8 +312,16 @@ fn catalog() -> &'static CatalogData {
         add(VirtualKeyCode::RightShift, "RightShift", &["RShift"]);
         add(VirtualKeyCode::LeftControl, "LeftControl", &["LCtrl", "LControl", "Ctrl"]);
         add(VirtualKeyCode::RightControl, "RightControl", &["RControl", "RCtrl"]);
-        add(VirtualKeyCode::LeftAlt, "LeftAlt", &["LAlt", "Alt"]);
-        add(VirtualKeyCode::RightAlt, "RightAlt", &["RAlt"]);
+        add(
+            VirtualKeyCode::LeftAlt,
+            "LeftAlt",
+            &["LAlt", "Alt", "LeftOption", "LOption", "LOpt", "Option", "Opt"],
+        );
+        add(
+            VirtualKeyCode::RightAlt,
+            "RightAlt",
+            &["RAlt", "RightOption", "ROption", "ROpt"],
+        );
 
         add(VirtualKeyCode::BrowserBack, "BrowserBack", &["BackWeb"]);
         add(VirtualKeyCode::BrowserForward, "BrowserForward", &["ForwardWeb"]);

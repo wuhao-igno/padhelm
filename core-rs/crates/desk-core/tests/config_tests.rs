@@ -66,6 +66,13 @@ fn default_config_has_12_base_bindings_without_left_trackpad_click() {
     assert_eq!(cfg.bindings["North"], ActionBinding::mouse(MouseButtonKind::Middle));
     assert_eq!(cfg.bindings["South"], ActionBinding::key(VirtualKeyCode::Return));
     assert_eq!(cfg.bindings["East"], ActionBinding::key(VirtualKeyCode::Escape));
+    assert_eq!(
+        cfg.bindings["West"],
+        ActionBinding::key(DefaultConfig::default_west_key())
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(cfg.bindings["West"], ActionBinding::key(VirtualKeyCode::RightAlt));
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(cfg.bindings["West"], ActionBinding::key(VirtualKeyCode::RightControl));
     assert_eq!(cfg.bindings["DPadUp"], ActionBinding::key(VirtualKeyCode::Up));
     assert_eq!(cfg.bindings["DPadDown"], ActionBinding::key(VirtualKeyCode::Down));
@@ -85,7 +92,7 @@ fn default_config_has_lt_enabled_with_east_backspace_and_south_space() {
     assert_eq!(cfg.left_trigger_hold.enter_threshold, 0.65);
     assert_eq!(cfg.left_trigger_hold.exit_threshold, 0.45);
     assert!(cfg.left_trigger_hold.fallthrough_to_base);
-    assert_eq!(cfg.left_trigger_hold.bindings.len(), 2);
+    assert_eq!(cfg.left_trigger_hold.bindings.len(), 3);
     assert_eq!(
         cfg.left_trigger_hold.bindings["East"],
         ActionBinding::key(VirtualKeyCode::Backspace)
@@ -94,7 +101,11 @@ fn default_config_has_lt_enabled_with_east_backspace_and_south_space() {
         cfg.left_trigger_hold.bindings["South"],
         ActionBinding::key(VirtualKeyCode::Space)
     );
-    assert_eq!(cfg.count_effective_left_trigger_bindings(), 2);
+    assert_eq!(
+        cfg.left_trigger_hold.bindings["North"],
+        ActionBinding::key_combo(desk_core::config::KeyCombo::alt_tab())
+    );
+    assert_eq!(cfg.count_effective_left_trigger_bindings(), 3);
 }
 
 #[test]
@@ -160,6 +171,31 @@ fn action_binding_parses_key_aliases_back_bksp_rctrl_enter_esc_symbols() {
         ActionBinding::try_parse("Key: ="),
         Some(ActionBinding::key(VirtualKeyCode::Equals))
     );
+    assert_eq!(
+        ActionBinding::try_parse("Key: RightOption"),
+        Some(ActionBinding::key(VirtualKeyCode::RightAlt))
+    );
+    assert_eq!(
+        ActionBinding::try_parse("Key: ropt"),
+        Some(ActionBinding::key(VirtualKeyCode::RightAlt))
+    );
+    assert_eq!(
+        ActionBinding::try_parse("Key: Option"),
+        Some(ActionBinding::key(VirtualKeyCode::LeftAlt))
+    );
+    assert_eq!(
+        ActionBinding::try_parse("Key: Cmd"),
+        Some(ActionBinding::key(VirtualKeyCode::LeftWindows))
+    );
+    let combo = ActionBinding::try_parse("KeyCombo: Option+Tab").unwrap();
+    assert_eq!(combo.to_string(), "KeyCombo: LeftAlt+Tab");
+    assert_eq!(
+        ActionBinding::try_parse("Key: Alt+Tab"),
+        Some(combo)
+    );
+    assert!(ActionBinding::try_parse("KeyCombo: Tab").is_none());
+    assert!(ActionBinding::try_parse("KeyCombo: Alt+Alt").is_none());
+    assert!(ActionBinding::try_parse("KeyCombo: Alt+NoSuchKey").is_none());
 }
 
 #[test]
@@ -236,7 +272,12 @@ fn action_binding_json_roundtrips_and_rejects_invalid_key_name() {
     assert!(json.contains("\"schemaVersion\": 3"));
     assert!(json.contains("\"steamCoexistenceMode\": \"OffWhileSteam\""));
     assert!(json.contains("\"RightShoulder\": \"MouseButton: Left\""));
-    assert!(json.contains("\"West\": \"Key: RightControl\""));
+    let expected_west = format!(
+        "\"West\": \"Key: {}\"",
+        KeyNameCatalog::get_canonical_name(DefaultConfig::default_west_key())
+    );
+    assert!(json.contains(&expected_west));
+    assert!(json.contains("\"North\": \"KeyCombo: LeftAlt+Tab\""));
     assert!(json.contains("\"View\": \"SystemAction: ToggleTouchKeyboard\""));
 
     let round_trip = AppConfig::from_json_str(&json).unwrap();
@@ -394,7 +435,7 @@ fn v2_to_v3_fills_blank_or_null_lt_and_preserves_custom_lt() {
     let blank_res = ConfigStore::new(&blank_path).load_with_result().unwrap();
     assert!(blank_res.migrated_from_v2 && blank_res.migrated());
     assert!(blank_res.config.left_trigger_hold.enabled);
-    assert_eq!(blank_res.config.left_trigger_hold.bindings.len(), 2);
+    assert_eq!(blank_res.config.left_trigger_hold.bindings.len(), 3);
     assert_eq!(blank_res.config.mouse_sensitivity, 1850.0);
 
     // 2) leftTriggerHold: null -> 启用并补齐默认
@@ -406,7 +447,7 @@ fn v2_to_v3_fills_blank_or_null_lt_and_preserves_custom_lt() {
     .unwrap();
     let null_res = ConfigStore::new(&null_path).load_with_result().unwrap();
     assert!(null_res.config.left_trigger_hold.enabled);
-    assert_eq!(null_res.config.left_trigger_hold.bindings.len(), 2);
+    assert_eq!(null_res.config.left_trigger_hold.bindings.len(), 3);
 
     // 3) 用户已启用并自定义 LT -> 原样保留
     let custom_enabled = dir.join("v2-custom-en.json");

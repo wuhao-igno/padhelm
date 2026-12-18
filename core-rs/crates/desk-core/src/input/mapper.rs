@@ -18,6 +18,9 @@ pub struct InputMapper {
     bindings: HashMap<ControllerButton, ActionBindingCompat>,
     left_layer_bindings: HashMap<ControllerButton, ActionBindingCompat>,
     action_refs: HashMap<ActionBindingCompat, usize>,
+    held_key_refs: HashMap<VirtualKeyCode, usize>,
+    /// LT 修饰层期间因触发 `KeyCombo` 而保持按住的修饰键（退出 LT 层时逆序统一释放）。
+    left_layer_held_modifiers: Vec<VirtualKeyCode>,
     haptic_feedback: Arc<dyn IHapticFeedback>,
     clock: Arc<dyn Clock>,
     left_pad_click_gate: LeftPadClickGate,
@@ -99,6 +102,8 @@ impl InputMapper {
             bindings: HashMap::new(),
             left_layer_bindings: HashMap::new(),
             action_refs: HashMap::new(),
+            held_key_refs: HashMap::new(),
+            left_layer_held_modifiers: Vec::new(),
             haptic_feedback,
             clock,
             left_pad_click_gate,
@@ -138,7 +143,11 @@ impl InputMapper {
 
     /// 是否还有被按住的映射动作或处于按下状态的触控板。
     pub fn has_active_state(&self) -> bool {
-        !self.action_refs.is_empty() || self.right_touch_active || self.left_touch_active
+        !self.action_refs.is_empty()
+            || !self.held_key_refs.is_empty()
+            || !self.left_layer_held_modifiers.is_empty()
+            || self.right_touch_active
+            || self.left_touch_active
     }
 
     /// 左扳机修饰层当前是否生效。
@@ -158,15 +167,9 @@ impl InputMapper {
 
     /// 当前处于按下状态的键盘键列表。
     pub fn pressed_keys(&self) -> Vec<VirtualKeyCode> {
-        self.action_refs
+        self.held_key_refs
             .iter()
-            .filter_map(|(binding, &count)| {
-                if count > 0 {
-                    binding.as_key()
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(&vk, &count)| (count > 0).then_some(vk))
             .collect()
     }
 
@@ -226,20 +229,7 @@ impl InputMapper {
 
     /// 安全释放：对所有仍按住的键盘键和鼠标键各发一次 up，清空状态并调用 `injector.release_all()`。
     pub fn reset_and_release(&mut self, injector: &mut dyn IInputInjector) {
-        let held: Vec<(ActionBindingCompat, usize)> =
-            self.action_refs.iter().map(|(&b, &c)| (b, c)).collect();
-        for (binding, count) in held {
-            if count == 0 {
-                continue;
-            }
-            if let Some(key) = binding.as_key() {
-                injector.key(key, false);
-            } else if let Some(btn) = binding.as_mouse_button() {
-                injector.mouse_button(btn, false);
-            }
-        }
-
-        self.action_refs.clear();
+        self.release_held_actions_only(injector);
         self.last_buttons = ControllerButton::NONE;
         self.suppressed_until_release = ControllerButton::NONE;
         self.left_layer_active = false;
@@ -346,18 +336,61 @@ impl InputMapper {
     fn release_held_actions_only(&mut self, injector: &mut dyn IInputInjector) {
         let held: Vec<(ActionBindingCompat, usize)> =
             self.action_refs.iter().map(|(&b, &c)| (b, c)).collect();
-        for (binding, count) in held {
-            if count == 0 {
+        let layer_mods: Vec<VirtualKeyCode> = std::mem::take(&mut self.left_layer_held_modifiers);
+
+        // 1. 先释放所有普通按键、组合键主键与鼠标按键（确保在松开修饰键之前抬起主键）
+        for (binding, count) in &held {
+            if *count == 0 {
                 continue;
             }
             if let Some(key) = binding.as_key() {
-                injector.key(key, false);
+                self.release_key(key, injector);
+            } else if let Some(combo) = binding.as_key_combo() {
+                self.release_key(combo.key(), injector);
             } else if let Some(btn) = binding.as_mouse_button() {
                 injector.mouse_button(btn, false);
             }
         }
+
+        // 2. 再逆序释放 LT 层挂起保持的修饰键（例如按住 LT 切窗口后松开 LT 才释放 LeftAlt）
+        for m in layer_mods.into_iter().rev() {
+            self.release_key(m, injector);
+        }
+
+        // 3. 兜底释放其余仍在按住的键（例如基础层 KeyCombo 的修饰键）
+        let remaining: Vec<VirtualKeyCode> = self
+            .held_key_refs
+            .drain()
+            .filter_map(|(vk, count)| (count > 0).then_some(vk))
+            .collect();
+        for vk in remaining {
+            injector.key(vk, false);
+        }
+
         self.action_refs.clear();
         self.reset_click_dampening();
+    }
+
+    fn press_key(&mut self, key: VirtualKeyCode, injector: &mut dyn IInputInjector) {
+        let count = self.held_key_refs.get(&key).copied().unwrap_or(0);
+        if count == 0 {
+            injector.key(key, true);
+        }
+        self.held_key_refs.insert(key, count + 1);
+    }
+
+    fn release_key(&mut self, key: VirtualKeyCode, injector: &mut dyn IInputInjector) {
+        let Some(&count) = self.held_key_refs.get(&key) else {
+            return;
+        };
+        if count <= 1 {
+            self.held_key_refs.remove(&key);
+            if count == 1 {
+                injector.key(key, false);
+            }
+        } else {
+            self.held_key_refs.insert(key, count - 1);
+        }
     }
 
     fn process_buttons(&mut self, buttons: ControllerButton, injector: &mut dyn IInputInjector) {
@@ -469,7 +502,24 @@ impl InputMapper {
 
     fn emit_down(&mut self, binding: ActionBindingCompat, injector: &mut dyn IInputInjector) {
         if let Some(key) = binding.as_key() {
-            injector.key(key, true);
+            self.press_key(key, injector);
+        } else if let Some(combo) = binding.as_key_combo() {
+            if self.left_layer_active {
+                // LT 修饰层期间：修饰键随层保持按住，允许按住 LT 连续点按主键（如 LT+Y 连续 Alt+Tab 切窗口），
+                // 松开 LT 退出层时统一释放修饰键确认选择。
+                for m in combo.modifiers() {
+                    if !self.left_layer_held_modifiers.contains(&m) {
+                        self.left_layer_held_modifiers.push(m);
+                        self.press_key(m, injector);
+                    }
+                }
+                self.press_key(combo.key(), injector);
+            } else {
+                for m in combo.modifiers() {
+                    self.press_key(m, injector);
+                }
+                self.press_key(combo.key(), injector);
+            }
         } else if let Some(btn) = binding.as_mouse_button() {
             injector.mouse_button(btn, true);
             // 鼠标任意键（Left/Right/Middle）按下瞬间开启 18px 点击防误拖锁。
@@ -483,7 +533,14 @@ impl InputMapper {
 
     fn emit_up(&mut self, binding: ActionBindingCompat, injector: &mut dyn IInputInjector) {
         if let Some(key) = binding.as_key() {
-            injector.key(key, false);
+            self.release_key(key, injector);
+        } else if let Some(combo) = binding.as_key_combo() {
+            self.release_key(combo.key(), injector);
+            if !self.left_layer_active {
+                for m in combo.modifiers().into_iter().rev() {
+                    self.release_key(m, injector);
+                }
+            }
         } else if let Some(btn) = binding.as_mouse_button() {
             injector.mouse_button(btn, false);
             if !self.has_any_pressed_mouse_button() {

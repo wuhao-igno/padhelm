@@ -695,7 +695,7 @@ fn reset_and_release_and_apply_config_release_all_held_actions() {
         &mut inj,
     );
     assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Left));
-    assert!(inj.pressed_keys.contains(&VirtualKeyCode::RightControl));
+    assert!(inj.pressed_keys.contains(&DefaultConfig::default_west_key()));
 
     let mut next = DefaultConfig::create();
     next.bindings.insert("RightShoulder".to_string(), ActionBinding::key(VirtualKeyCode::F13));
@@ -1066,7 +1066,101 @@ fn neptune_haptic_feature_report_and_steam_chord_guard() {
         !injector
             .key_events
             .iter()
-            .any(|&(vk, down)| vk == VirtualKeyCode::RightControl && down),
-        "按住 Steam 组合键时不应注入 X 键（RightControl）"
+            .any(|&(vk, down)| vk == DefaultConfig::default_west_key() && down),
+        "按住 Steam 组合键时不应注入 X 键映射"
+    );
+}
+
+#[test]
+fn lt_hold_plus_north_triggers_alt_tab_keeps_alt_held_across_repeated_y_taps_and_releases_on_lt_up() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    // 1. 拉住 LT 进入修饰层，尚未按 Y 时不应发任何键
+    mapper.process(&analog(0.85, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(mapper.is_left_trigger_layer_active());
+    assert!(inj.key_events.is_empty());
+
+    // 2. 保持 LT，连续点按 Y 三次：LeftAlt 仅按下一次并全程保持，Tab 连续按放三次
+    for _ in 0..3 {
+        mapper.process(&analog(0.85, 0.0, 0.0, 0.0, ControllerButton::NORTH), &mut inj);
+        mapper.process(&analog(0.85, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    }
+    assert!(inj.pressed_keys.contains(&VirtualKeyCode::LeftAlt));
+    assert!(!inj.pressed_keys.contains(&VirtualKeyCode::Tab));
+
+    // 3. 松开 LT 退出修饰层：释放 LeftAlt 确认切换窗口
+    mapper.process(&analog(0.10, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(!mapper.is_left_trigger_layer_active());
+    assert!(inj.pressed_keys.is_empty());
+    assert_eq!(
+        inj.key_events,
+        vec![
+            (VirtualKeyCode::LeftAlt, true),
+            (VirtualKeyCode::Tab, true),
+            (VirtualKeyCode::Tab, false),
+            (VirtualKeyCode::Tab, true),
+            (VirtualKeyCode::Tab, false),
+            (VirtualKeyCode::Tab, true),
+            (VirtualKeyCode::Tab, false),
+            (VirtualKeyCode::LeftAlt, false),
+        ]
+    );
+}
+
+#[test]
+fn lt_release_while_y_still_held_releases_tab_before_alt_with_zero_stuck_keys() {
+    let mut mapper = InputMapper::new(DefaultConfig::create());
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(&analog(0.85, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.85, 0.0, 0.0, 0.0, ControllerButton::NORTH), &mut inj);
+    // 先松开 LT（Y 仍按着）：应先松 Tab 再松 LeftAlt，且抑制基础层中键直到 Y 松开
+    mapper.process(&analog(0.10, 0.0, 0.0, 0.0, ControllerButton::NORTH), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+    assert!(inj.pressed_mouse_buttons.is_empty());
+    assert_eq!(
+        inj.key_events,
+        vec![
+            (VirtualKeyCode::LeftAlt, true),
+            (VirtualKeyCode::Tab, true),
+            (VirtualKeyCode::Tab, false),
+            (VirtualKeyCode::LeftAlt, false),
+        ]
+    );
+
+    // 随后松开 Y：不误触发任何新按键
+    mapper.process(&analog(0.10, 0.0, 0.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert!(inj.pressed_keys.is_empty());
+    assert!(inj.pressed_mouse_buttons.is_empty());
+}
+
+#[test]
+fn base_layer_key_combo_presses_and_releases_modifiers_with_button() {
+    let mut cfg = DefaultConfig::create();
+    cfg.bindings.insert(
+        "North".to_string(),
+        ActionBinding::parse("KeyCombo: LeftAlt+Tab").unwrap(),
+    );
+    let mut mapper = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+
+    mapper.process(
+        &connected(ControllerButton::NORTH, TouchpadState::UP, TouchpadState::UP),
+        &mut inj,
+    );
+    mapper.process(
+        &connected(ControllerButton::NONE, TouchpadState::UP, TouchpadState::UP),
+        &mut inj,
+    );
+    assert!(inj.pressed_keys.is_empty());
+    assert_eq!(
+        inj.key_events,
+        vec![
+            (VirtualKeyCode::LeftAlt, true),
+            (VirtualKeyCode::Tab, true),
+            (VirtualKeyCode::Tab, false),
+            (VirtualKeyCode::LeftAlt, false),
+        ]
     );
 }

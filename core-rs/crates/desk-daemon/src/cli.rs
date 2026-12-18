@@ -1085,7 +1085,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             return Err(CliErr::usage(
                 "invalid_action_binding",
                 format!(
-                    "无法解析动作绑定“{action_text}”。合法格式：\"MouseButton: Left\"、\"Key: RightControl\"、\"Key: Backspace\"、\"None\"；键名支持忽略大小写的别名（例如 Key: rctrl → Key: RightControl）。"
+                    "无法解析动作绑定“{action_text}”。合法格式：\"MouseButton: Left\"、\"Key: RightControl\"、\"Key: RightAlt\"、\"KeyCombo: LeftAlt+Tab\"、\"None\"；键名支持忽略大小写的别名（例如 Key: rctrl → Key: RightControl、Key: RightOption → Key: RightAlt、KeyCombo: Option+Tab → KeyCombo: LeftAlt+Tab）。"
                 ),
             ));
         };
@@ -2706,13 +2706,15 @@ fn build_schema_json() -> Value {
         "validKeyNames": KeyNameCatalog::canonical_names(),
         "validMouseButtonNames": valid_mouse_buttons,
         "validActionNames": valid_actions,
-        "actionBindingFormat": "<ActionKind>: <value>，例如 MouseButton: Left、Key: RightControl、SystemAction: ToggleTouchKeyboard、None。种类与键名忽略大小写，键名支持别名（rctrl→RightControl、enter→Return、esc→Escape、back→Backspace）。",
+        "actionBindingFormat": "<ActionKind>: <value>，例如 MouseButton: Left、Key: RightControl、Key: RightAlt、KeyCombo: LeftAlt+Tab、SystemAction: ToggleTouchKeyboard、None。种类与键名忽略大小写，键名支持别名（rctrl→RightControl、ropt/RightOption→RightAlt、opt/Option→LeftAlt、enter→Return、esc→Escape、back→Backspace）。",
         "actionBindingExamples": [
             "MouseButton: Left",
             "MouseButton: Right",
             "MouseButton: Middle",
             "Key: RightControl",
+            "Key: RightAlt",
             "Key: Backspace",
+            "KeyCombo: LeftAlt+Tab",
             "SystemAction: ToggleTouchKeyboard",
             "None"
         ],

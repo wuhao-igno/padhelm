@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::config::{
-    ActionBinding, AppConfig, AudioHapticsConfig, RightTriggerHoldConfig, SteamCoexistenceMode,
-    SystemActionType, TrackpadHapticStrength, TriggerHoldLayerConfig,
+    ActionBinding, AppConfig, AudioHapticsConfig, KeyCombo, RightTriggerHoldConfig,
+    SteamCoexistenceMode, SystemActionType, TrackpadHapticStrength, TriggerHoldLayerConfig,
 };
 use crate::input::{ControllerButton, ControllerButtonCatalog, MouseButtonKind, VirtualKeyCode};
 
@@ -12,6 +12,19 @@ use crate::input::{ControllerButton, ControllerButtonCatalog, MouseButtonKind, V
 pub struct DefaultConfig;
 
 impl DefaultConfig {
+    /// 当前平台 X 键（`West`）默认映射的豆包语音输入触发键：
+    /// - macOS：`RightAlt`（右边 Option，`kVK_RightOption`）；
+    /// - Windows / Linux：`RightControl`。
+    pub const fn default_west_key() -> VirtualKeyCode {
+        #[cfg(target_os = "macos")]
+        {
+            VirtualKeyCode::RightAlt
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            VirtualKeyCode::RightControl
+        }
+    }
     /// 创建一个全新的默认配置实例（每次返回独立副本）。
     pub fn create() -> AppConfig {
         AppConfig {
@@ -60,7 +73,7 @@ impl DefaultConfig {
         );
         insert(
             ControllerButton::WEST,
-            ActionBinding::Key(VirtualKeyCode::RightControl),
+            ActionBinding::Key(Self::default_west_key()),
         );
         insert(
             ControllerButton::NORTH,
@@ -93,7 +106,7 @@ impl DefaultConfig {
         map
     }
 
-    /// 创建默认的左扳机（LT）组合键修饰层配置（默认启用，含 `LT+B=Backspace`、`LT+A=Space`）。
+    /// 创建默认的左扳机（LT）组合键修饰层配置（默认启用，含 `LT+B=Backspace`、`LT+A=Space`、`LT+Y=LeftAlt+Tab` 切窗口）。
     pub fn create_left_trigger_hold() -> TriggerHoldLayerConfig {
         let mut bindings = BTreeMap::new();
         bindings.insert(
@@ -103,6 +116,10 @@ impl DefaultConfig {
         bindings.insert(
             ControllerButtonCatalog::get_canonical_name(ControllerButton::SOUTH).to_string(),
             ActionBinding::Key(VirtualKeyCode::Space),
+        );
+        bindings.insert(
+            ControllerButtonCatalog::get_canonical_name(ControllerButton::NORTH).to_string(),
+            ActionBinding::KeyCombo(KeyCombo::alt_tab()),
         );
 
         TriggerHoldLayerConfig {

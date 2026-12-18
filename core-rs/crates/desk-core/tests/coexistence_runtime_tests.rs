@@ -653,7 +653,7 @@ fn engine_lifecycle_haptics_yield_reclaim_and_status_callback() {
     // 礼让期间暂停轮询手柄
     engine.backend_mut().state = connected_buttons(ControllerButton::WEST);
     engine.tick();
-    assert!(engine.injector().pressed_keys.contains(&VirtualKeyCode::RightControl));
+    assert!(engine.injector().pressed_keys.contains(&DefaultConfig::default_west_key()));
 
     let polls = engine.backend().poll_count;
     probe.set(true, false);
@@ -669,7 +669,7 @@ fn engine_lifecycle_haptics_yield_reclaim_and_status_callback() {
     clock.advance_ms(250);
     engine.tick();
     assert_eq!(engine.snapshot().state, RuntimeState::Active);
-    assert!(engine.injector().pressed_keys.contains(&VirtualKeyCode::RightControl));
+    assert!(engine.injector().pressed_keys.contains(&DefaultConfig::default_west_key()));
 
     engine.stop();
     assert!(!engine.is_running());

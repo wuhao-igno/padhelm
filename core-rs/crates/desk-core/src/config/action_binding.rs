@@ -18,6 +18,106 @@ pub enum ActionKind {
     Key = 2,
     /// 内置系统动作（例如切换 Windows 触摸键盘）。
     SystemAction = 3,
+    /// 组合键（1..=4 个修饰键 + 1 个主键，例如 `LeftAlt+Tab`）。
+    KeyCombo = 4,
+}
+
+/// 最多 4 个修饰键 + 1 个主键的紧凑组合键定义（保持 `Copy + Eq + Hash`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyCombo {
+    modifiers: [Option<VirtualKeyCode>; 4],
+    modifier_len: u8,
+    key: VirtualKeyCode,
+}
+
+impl KeyCombo {
+    /// 常用跨平台窗口切换组合键：`LeftAlt+Tab`（Windows 下为 `Alt+Tab`，macOS 下为 `Option+Tab`）。
+    pub const fn alt_tab() -> Self {
+        Self {
+            modifiers: [Some(VirtualKeyCode::LeftAlt), None, None, None],
+            modifier_len: 1,
+            key: VirtualKeyCode::Tab,
+        }
+    }
+
+    /// 构造组合键：要求 1..=4 个不重复的修饰键，且修饰键中不能包含主键自身。
+    pub fn new(modifiers: &[VirtualKeyCode], key: VirtualKeyCode) -> Result<Self, String> {
+        if modifiers.is_empty() {
+            return Err("组合键至少需要 1 个修饰键。".to_string());
+        }
+        let mut slots = [None; 4];
+        let mut len = 0usize;
+        for &m in modifiers {
+            if m == key {
+                return Err(format!(
+                    "组合键修饰键不能与主键相同：{}",
+                    KeyNameCatalog::get_canonical_name(key)
+                ));
+            }
+            if slots[..len].contains(&Some(m)) {
+                continue;
+            }
+            if len >= 4 {
+                return Err("组合键最多支持 4 个修饰键。".to_string());
+            }
+            slots[len] = Some(m);
+            len += 1;
+        }
+        if len == 0 {
+            return Err("组合键至少需要 1 个有效修饰键。".to_string());
+        }
+        Ok(Self {
+            modifiers: slots,
+            modifier_len: len as u8,
+            key,
+        })
+    }
+
+    /// 按顺序返回组合键的全部修饰键。
+    pub fn modifiers(&self) -> Vec<VirtualKeyCode> {
+        self.modifiers[..usize::from(self.modifier_len)]
+            .iter()
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    /// 组合键主键。
+    pub const fn key(&self) -> VirtualKeyCode {
+        self.key
+    }
+
+    /// 规范化文本表示（例如 `"LeftAlt+Tab"`）。
+    pub fn format_canonical(&self) -> String {
+        let mut parts: Vec<&'static str> = self
+            .modifiers[..usize::from(self.modifier_len)]
+            .iter()
+            .flatten()
+            .map(|&k| KeyNameCatalog::get_canonical_name(k))
+            .collect();
+        parts.push(KeyNameCatalog::get_canonical_name(self.key));
+        parts.join("+")
+    }
+
+    /// 解析 `"LeftAlt+Tab"` / `"Option+Tab"` / `"Ctrl+Shift+Tab"` 等组合键文本。
+    pub fn try_parse(text: &str) -> Option<Self> {
+        let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+        if parts.len() < 2 || parts.len() > 5 || parts.iter().any(|p| p.is_empty()) {
+            return None;
+        }
+        let key = KeyNameCatalog::try_get_key(parts[parts.len() - 1])?;
+        let mut mods = Vec::with_capacity(parts.len() - 1);
+        for &mod_text in &parts[..parts.len() - 1] {
+            mods.push(KeyNameCatalog::try_get_key(mod_text)?);
+        }
+        Self::new(&mods, key).ok()
+    }
+}
+
+impl fmt::Display for KeyCombo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.format_canonical())
+    }
 }
 
 /// 内置系统动作的种类。
@@ -51,7 +151,7 @@ impl SystemActionType {
 
 /// 一条不可变的手柄按键动作绑定。
 /// JSON 中写作字符串，例如 `"MouseButton: Left"`、`"Key: Return"`、
-/// `"SystemAction: ToggleTouchKeyboard"`、`"None"`；
+/// `"KeyCombo: LeftAlt+Tab"`、`"SystemAction: ToggleTouchKeyboard"`、`"None"`；
 /// 同时兼容对象写法 `{ "kind": "Key", "value": "Return" }` 与 `{ "key": "Return" }`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ActionBinding {
@@ -64,6 +164,8 @@ pub enum ActionBinding {
     Key(VirtualKeyCode),
     /// 内置系统动作（不能为 `SystemActionType::None`）。
     SystemAction(SystemActionType),
+    /// 键盘组合键（如 `LeftAlt+Tab`）。
+    KeyCombo(KeyCombo),
 }
 
 impl ActionBinding {
@@ -75,6 +177,11 @@ impl ActionBinding {
     /// 构造键盘按键绑定。
     pub const fn key(key: VirtualKeyCode) -> Self {
         Self::Key(key)
+    }
+
+    /// 构造键盘组合键绑定。
+    pub const fn key_combo(combo: KeyCombo) -> Self {
+        Self::KeyCombo(combo)
     }
 
     /// 按键名构造键盘按键绑定；键名非法时返回错误。
@@ -99,16 +206,25 @@ impl ActionBinding {
             Self::MouseButton(_) => ActionKind::MouseButton,
             Self::Key(_) => ActionKind::Key,
             Self::SystemAction(_) => ActionKind::SystemAction,
+            Self::KeyCombo(_) => ActionKind::KeyCombo,
         }
     }
 
-    /// 规范化后的动作值文本；`None` 时为空字符串。
+    /// 规范化后的动作值文本（单值动作）；`None` 或动态组合键返回空字符串，通用请用 [`Self::value_string`]。
     pub fn value(&self) -> &'static str {
         match self {
-            Self::None => "",
+            Self::None | Self::KeyCombo(_) => "",
             Self::MouseButton(btn) => btn.as_str(),
             Self::Key(k) => KeyNameCatalog::get_canonical_name(*k),
             Self::SystemAction(act) => act.as_str(),
+        }
+    }
+
+    /// 规范化后的动作值完整文本（支持组合键如 `"LeftAlt+Tab"`）。
+    pub fn value_string(&self) -> String {
+        match self {
+            Self::KeyCombo(combo) => combo.format_canonical(),
+            _ => self.value().to_string(),
         }
     }
 
@@ -146,6 +262,14 @@ impl ActionBinding {
         }
     }
 
+    /// 尝试取出键盘组合键。
+    pub const fn as_key_combo(&self) -> Option<KeyCombo> {
+        match *self {
+            Self::KeyCombo(combo) => Some(combo),
+            _ => None,
+        }
+    }
+
     /// 解析 `"MouseButton: Left"`、`"Key: Return"`、`"SystemAction: ToggleTouchKeyboard"` 或 `"None"` 文本。
     /// 冒号与等号都可作为分隔符，种类和键名均忽略大小写；解析成功后自动规范化为标准键名。
     pub fn try_parse(text: &str) -> Option<Self> {
@@ -174,7 +298,17 @@ impl ActionBinding {
         }
 
         if kind_text.eq_ignore_ascii_case("Key") {
+            if value_text.contains('+') {
+                return KeyCombo::try_parse(value_text).map(Self::KeyCombo);
+            }
             return KeyNameCatalog::try_get_key(value_text).map(Self::Key);
+        }
+
+        if kind_text.eq_ignore_ascii_case("KeyCombo")
+            || kind_text.eq_ignore_ascii_case("Combo")
+            || kind_text.eq_ignore_ascii_case("KeyChord")
+        {
+            return KeyCombo::try_parse(value_text).map(Self::KeyCombo);
         }
 
         if kind_text.eq_ignore_ascii_case("SystemAction") {
@@ -188,7 +322,7 @@ impl ActionBinding {
     pub fn parse(text: &str) -> Result<Self, String> {
         Self::try_parse(text).ok_or_else(|| {
             format!(
-                "无法解析动作绑定“{text}”，合法格式为 MouseButton: Left / Key: Return / SystemAction: ToggleTouchKeyboard / None。"
+                "无法解析动作绑定“{text}”，合法格式为 MouseButton: Left / Key: Return / KeyCombo: LeftAlt+Tab / SystemAction: ToggleTouchKeyboard / None。"
             )
         })
     }
@@ -206,6 +340,7 @@ impl fmt::Display for ActionBinding {
             Self::MouseButton(btn) => write!(f, "MouseButton: {}", btn.as_str()),
             Self::Key(k) => write!(f, "Key: {}", KeyNameCatalog::get_canonical_name(*k)),
             Self::SystemAction(act) => write!(f, "SystemAction: {}", act.as_str()),
+            Self::KeyCombo(combo) => write!(f, "KeyCombo: {combo}"),
         }
     }
 }
@@ -260,6 +395,11 @@ impl<'de> Deserialize<'de> for ActionBinding {
                 }
 
                 if let Some(k) = key_name.filter(|s| !s.trim().is_empty()) {
+                    if k.contains('+') {
+                        return KeyCombo::try_parse(&k)
+                            .map(ActionBinding::KeyCombo)
+                            .ok_or_else(|| de::Error::custom(format!("未知的组合键：{k}")));
+                    }
                     return KeyNameCatalog::try_get_key(&k)
                         .map(ActionBinding::Key)
                         .ok_or_else(|| de::Error::custom(format!("未知的按键名：{k}")));

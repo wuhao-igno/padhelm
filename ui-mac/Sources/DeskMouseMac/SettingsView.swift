@@ -167,7 +167,7 @@ struct SettingsView: View {
                         .frame(width: 180)
                     }
 
-                    Toggle("启用左扳机组合键层（LT+B=Backspace、LT+A=Space）", isOn: Binding(
+                    Toggle("启用左扳机组合键层（LT+B=Backspace、LT+A=Space、LT+Y=Option+Tab 切窗口）", isOn: Binding(
                         get: { cfg.leftTriggerHold.enabled },
                         set: { vm.updateConfigField(key: "leftTriggerHold.enabled", value: $0 ? "true" : "false") }
                     ))

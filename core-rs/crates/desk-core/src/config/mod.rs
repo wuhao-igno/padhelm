@@ -7,7 +7,7 @@ pub mod migrations;
 pub mod store;
 pub mod validator;
 
-pub use action_binding::{ActionBinding, ActionKind, SystemActionType};
+pub use action_binding::{ActionBinding, ActionKind, KeyCombo, SystemActionType};
 pub use app_config::{
     AppConfig, AudioHapticsConfig, RadialMenuItem, RadialMenuOptions, RightTriggerHoldConfig,
     SteamCoexistenceMode, TrackpadHapticStrength, TriggerHoldLayerConfig,

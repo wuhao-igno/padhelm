@@ -354,7 +354,7 @@ fn cli_config_full_lifecycle_set_all_fields_bind_and_reset() {
     assert_eq!(b2["layer"], "leftTrigger");
     assert_eq!(b2["button"], "L4");
     assert_eq!(b2["action"], "Key: Backspace");
-    assert_eq!(b2["leftTriggerBindingsCount"], 3);
+    assert_eq!(b2["leftTriggerBindingsCount"], 4);
 
     // leftTrigger 层设 None 移除条目
     let (code, out, _) = run_cli(
@@ -373,7 +373,26 @@ fn cli_config_full_lifecycle_set_all_fields_bind_and_reset() {
     assert_eq!(code, 0);
     let b3 = parse_json(&out);
     assert_eq!(b3["isNone"], true);
-    assert_eq!(b3["leftTriggerBindingsCount"], 2);
+    assert_eq!(b3["leftTriggerBindingsCount"], 3);
+
+    // 验证 KeyCombo 与 macOS Option 别名规范化
+    let (code, out, _) = run_cli(
+        &env,
+        &[
+            "config",
+            "bind",
+            "Y",
+            "KeyCombo: Option+Tab",
+            "--layer=lt",
+            "--config",
+            &cfg_str,
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    let b4 = parse_json(&out);
+    assert_eq!(b4["button"], "North");
+    assert_eq!(b4["action"], "KeyCombo: LeftAlt+Tab");
 
     // config reset 恢复默认 12 条基础绑定
     let (code, out, _) = run_cli(&env, &["config", "reset", "--config", &cfg_str, "--json"]);
