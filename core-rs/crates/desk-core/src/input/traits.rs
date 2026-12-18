@@ -77,6 +77,8 @@ pub enum InputBackendKind {
     VhfVirtualHid = 1,
     /// Linux / SteamOS 内核 `/dev/uinput` 复合虚拟鼠键后端（原生支持 Wayland / Xwayland 与高分辨率 2D 滚轮）。
     LinuxUinput = 2,
+    /// macOS CoreGraphics (`CGEventPost`) 原生输入注入后端（支持像素级平滑 2D 滚轮与 `kCGEventFlagsChanged` 修饰键）。
+    MacCoreGraphics = 3,
 }
 
 /// 输入注入抽象：真实实现为 Win32 / VHF 复合注入器，离线单测使用 Mock。

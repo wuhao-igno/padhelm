@@ -154,7 +154,9 @@
   - `desk-steamsync`：纯跨平台 Steam KV1 VDF 解析器、10 槽位 Mapped 模板生成、基于真实 `desktop_neptune.vdf` 的 Triton `blank` 与 Steam Deck `blank-deck`（仅保留 View 键唤起 SteamOS 软键盘）清零模板生成、`configset_<serial>.vdf` 与 `413080` 序列号布局只读巡检；
   - `desk-platform-win`：Windows 平台适配层——`SDL3.dll` 动态加载后端、VHF 虚拟 HID IOCTL 客户端、Win32 `SendInput` 与 `ToggleTouchKeyboard` 降级注入、Triton HID 触觉/Lizard 恢复、Steam 进程/注册表探测、计划任务自启与音频转震动伴侣管理；
   - `desk-platform-linux`：Linux / SteamOS（Steam Deck）平台适配层——零外部 `.so` 依赖，被动读取 `/dev/hidrawX` 64 字节 Neptune `0x09` 原始报告、独立后台线程 `0xEA` LRA 触觉、`/dev/uinput` 复合虚拟鼠键（原生 Wayland / Xwayland 高分辨率 2D 滚轮）、基于 `/proc` + `gameprocess_log.txt` + `controller.txt` 的大屏幕/软键盘/游戏态自动礼让探测、以及绑定 `plasma-workspace.target` 的 `systemd --user` 桌面模式专属自启；
-  - `desk-daemon`：编译为单文件原生可执行文件（Windows `desk-daemon.exe` / Linux `desk-daemon`，均约 1.3–1.4 MB），提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 Agent CLI 命令/选项。
+  - `desk-platform-mac`：macOS 平台适配层——动态 `dlopen("libSDL3.dylib")`（`SDL_HINT_MAC_BACKGROUND_APP=1` + `CFRunLoopRunInMode`）、独立后台线程 Triton `0x82` LRA 触觉、CoreGraphics `CGEventPost`（`*MouseDragged` 拖拽、像素级平滑 2D 滚轮、`kCGEventFlagsChanged` 独立修饰键）、`libproc` + `gameprocess_log.txt` Steam 探测、Accessibility / Input Monitoring 权限检测与用户态 `LaunchAgent` 自启；
+  - `desk-daemon`：编译为单文件原生可执行文件（Windows `desk-daemon.exe` / Linux & macOS `desk-daemon`），提供 125Hz 守护引擎（支持 `--control-stdin` 双向 NDJSON 控制协议）以及完整 Agent CLI 命令/选项。
+- **ui-mac**（`ui-mac/`，Swift 5.9 / SwiftUI `MenuBarExtra`，macOS 13+）：纯原生 macOS 菜单栏薄壳，通过 `DaemonProcessHost.swift` 与 `DaemonCliClient.swift` 零 FFI 托管内嵌的 `desk-daemon`（含权限引导、实时日志、灵敏度/触觉/LT 组合层与 Steam 模板同步）。
 - **DeskMouse.App**（`net8.0-windows10.0.19041.0`，WinUI 3，`requireAdministrator`）：零 FFI 薄原生壳（`Program` 单实例互斥 + `--minimized`、`MainWindow`、`TrayIconManager` 纯 Win32 托盘），通过 `DaemonBridge/`（`DaemonProcessHost`、`DaemonCliClient`、`DaemonModels`）托管 `desk-daemon.exe`，已移除对 `DeskMouse.Core` 与 `DeskMouse.SteamSync` 的项目引用。
 - **DeskMouse.VhfHid**（`native/DeskMouse.VhfHid/`）：自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动（键盘 + 相对鼠标 + 2D 滚轮）。
 - **DeskMouse.VhfSetup**（`net8.0-windows`）：独立虚拟 HID 驱动安装、卸载、状态检查与 `WH_KEYBOARD_LL`/`WH_MOUSE_LL` 实机验收探针工具。
@@ -590,6 +592,25 @@ pwsh -File .\scripts\deploy-steamdeck.ps1 -SyncSteamTemplate -RestartService
 ```
 
 首次部署后，在 Steam Deck 桌面模式打开 **Steam → 设置 → 控制器 → 桌面布局（Desktop Layout）→ 编辑 → 模板**，选择 **「Steam Deck 桌面清零 (DeskMouse 接管)」** 并应用即可。
+
+## macOS 桌面模式适配与一键打包（预开发就绪，待 Mac 真机实测）
+
+`desk-platform-mac`、`desk-steamsync`（自动识别 `Steam.AppBundle/Steam/Contents/MacOS/controller_base`）、`desk-daemon` macOS 接线与 `ui-mac/` SwiftUI 菜单栏薄壳均已完成开发并通过 `aarch64-apple-darwin` 静态编译校验（`clippy -D warnings` 零警告）。在 Mac 上接手实测的步骤：
+
+```bash
+# 1. 前置依赖（Xcode Command Line Tools + Rust + SDL3）
+brew install sdl3
+
+# 2. 编译 Rust 核心 + SwiftUI 菜单栏壳并组装 SteamControllerDesk.app
+cd steam-controller-desk-mouse
+# 推荐在钥匙串创建固定本地代码签名证书并传入，避免重编译掉 TCC 权限
+DESK_MOUSE_SIGN_IDENTITY="DeskMouse Local" ./scripts/build-mac.sh
+
+# 3. 启动并按弹窗/设置页引导勾选「辅助功能」与「输入监控」权限
+open dist/mac/SteamControllerDesk.app
+```
+
+详细原理、豆包语音唤醒门禁与排查清单见 [`docs/macos-port-guide.md`](docs/macos-port-guide.md)。
 
 ## 已知限制
 

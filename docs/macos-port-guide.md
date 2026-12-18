@@ -2,7 +2,14 @@
 
 > **文档目的**：完整沉淀前期针对 macOS（Apple Silicon / macOS 14–15+）的全部底层技术调研结论、权限与安全边界、已拍板的跨平台架构方案以及基于仓库现役 **v2.0.0 Rust 共享核心**的直接落地步骤。在 Mac 上 `git clone` 本仓库后，可直接按本文档开工，无需重复做底层可行性调研。
 >
-> **前置基线**：Windows 端已完成 **v2.0.0 Rust 共享核心重构**（`core-rs/`：`desk-core` 93 条回归测试 + `desk-steamsync` 14 条测试 + 统一原生二进制 `desk-daemon` 含 `--control-stdin` 零 FFI 双向 NDJSON 控制协议与全套 CLI）。
+> **前置基线**：Windows 端已完成 **v2.0.0 Rust 共享核心重构**（`core-rs/`：`desk-core`、`desk-steamsync` 与统一原生二进制 `desk-daemon`，含 `--control-stdin` 零 FFI 双向 NDJSON 控制协议与全套 CLI）。
+>
+> **预开发进度（待 Mac 真机实测联调）**：
+> - ✅ `core-rs/crates/desk-platform-mac/` 已落地（`sdl3.rs`、`mac_injector.rs`、`steam_probe.rs`、`permissions.rs`、`autostart.rs`、`paths.rs`、`process.rs`、`mac_ffi.rs` + 离线单测）；
+> - ✅ `core-rs/crates/desk-steamsync/` 已补齐 macOS `Steam.AppBundle/Steam/Contents/MacOS/controller_base` 路径拆分与回归测试；
+> - ✅ `core-rs/crates/desk-daemon/` 已完成 `#[cfg(target_os = "macos")]` 条件编译接线，且通过 `cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings` 零警告校验；
+> - ✅ `ui-mac/` 原生 SwiftUI `MenuBarExtra` 薄壳（`Package.swift` + 6 个 Swift 源码文件 + `Info.plist.template`）与一键打包脚本 `scripts/build-mac.sh` 已就绪。
+> - ⏳ **Mac 接手实测步骤**：`git pull` → `brew install sdl3` → `DESK_MOUSE_SIGN_IDENTITY="DeskMouse Local" ./scripts/build-mac.sh` → `open dist/mac/SteamControllerDesk.app` 并验证权限弹窗、Triton 触觉与豆包语音唤醒。
 
 ---
 

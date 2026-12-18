@@ -1,0 +1,141 @@
+//! macOS 原生系统框架零依赖 FFI 声明（CoreFoundation / CoreGraphics / ApplicationServices / IOKit / libSystem）。
+
+use std::ffi::{c_char, c_int, c_void, CStr};
+
+pub const RTLD_NOW: c_int = 0x2;
+pub const RTLD_LOCAL: c_int = 0x4;
+
+pub const EPERM: c_int = 1;
+pub const SIGINT: c_int = 2;
+pub const SIGTERM: c_int = 15;
+
+// CoreGraphics 事件类型
+pub const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+pub const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+pub const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+pub const K_CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
+pub const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+pub const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+pub const K_CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
+pub const K_CG_EVENT_KEY_DOWN: u32 = 10;
+pub const K_CG_EVENT_KEY_UP: u32 = 11;
+pub const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
+pub const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+pub const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+pub const K_CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
+
+// CoreGraphics 鼠标按键
+pub const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+pub const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+pub const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
+
+// CoreGraphics 投递点与事件源
+pub const K_CG_HID_EVENT_TAP: u32 = 0;
+pub const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: i32 = 1;
+
+// CoreGraphics 滚轮单位（0 = Pixel，触发连续平滑触控板级滚动）
+pub const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
+
+// CoreGraphics 相对鼠标增量字段
+pub const K_CG_MOUSE_EVENT_DELTA_X: u32 = 4;
+pub const K_CG_MOUSE_EVENT_DELTA_Y: u32 = 5;
+
+// CoreGraphics 修饰键位图
+pub const K_CG_EVENT_FLAG_MASK_ALPHA_SHIFT: u64 = 0x0001_0000;
+pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
+pub const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
+pub const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
+pub const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+
+// IOKit Input Monitoring 权限检查常量
+pub const K_IO_HID_REQUEST_TYPE_LISTEN_EVENT: u32 = 1;
+pub const K_IO_HID_ACCESS_TYPE_GRANTED: u32 = 0;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CGPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub type SighandlerT = extern "C" fn(c_int);
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    pub static kCFRunLoopDefaultMode: *const c_void;
+    pub fn CFRunLoopRunInMode(
+        mode: *const c_void,
+        seconds: f64,
+        return_after_source_handled: u8,
+    ) -> i32;
+    pub fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    pub fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
+    pub fn CGEventCreate(source: *const c_void) -> *mut c_void;
+    pub fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+    pub fn CGEventCreateMouseEvent(
+        source: *const c_void,
+        mouse_type: u32,
+        mouse_cursor_position: CGPoint,
+        mouse_button: u32,
+    ) -> *mut c_void;
+    pub fn CGEventCreateKeyboardEvent(
+        source: *const c_void,
+        virtual_key: u16,
+        key_down: bool,
+    ) -> *mut c_void;
+    pub fn CGEventCreateScrollWheelEvent2(
+        source: *const c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> *mut c_void;
+    pub fn CGEventSetType(event: *mut c_void, event_type: u32);
+    pub fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    pub fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+    pub fn CGEventPost(tap: u32, event: *mut c_void);
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    pub fn AXIsProcessTrusted() -> u8;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    pub fn IOHIDCheckAccess(request_type: u32) -> u32;
+}
+
+extern "C" {
+    pub fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    pub fn dlclose(handle: *mut c_void) -> c_int;
+    pub fn dlerror() -> *const c_char;
+    pub fn kill(pid: c_int, sig: c_int) -> c_int;
+    pub fn signal(sig: c_int, handler: SighandlerT) -> isize;
+    pub fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
+    pub fn proc_name(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+}
+
+/// 将 C UTF-8 指针安全转为 Rust `String`。
+///
+/// # Safety
+/// `ptr` 若非空必须指向以 `\0` 结尾的有效 C 字符串。
+pub unsafe fn c_utf8_ptr_to_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
+}
+
+/// 泵一次主线程 `CFRunLoop`（无窗口后台守护进程驱动 `IOHIDManager` 热插拔必备）。
+pub fn pump_main_run_loop_once() {
+    unsafe {
+        let _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1);
+    }
+}

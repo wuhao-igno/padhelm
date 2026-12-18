@@ -164,7 +164,20 @@ where
         candidates.push(r"C:\Program Files\Steam".to_string());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    if let Some(home) = env::var_os("HOME") {
+        let home_path = PathBuf::from(home);
+        candidates.push(
+            home_path
+                .join("Library")
+                .join("Application Support")
+                .join("Steam")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(home) = env::var_os("HOME") {
         let home_path = PathBuf::from(home);
         candidates.push(
@@ -195,9 +208,31 @@ where
     None
 }
 
+/// 解析指定 Steam 根目录对应的 `controller_base` 目录：
+/// - Windows / Linux：`<steam_root>/controller_base`；
+/// - macOS 自更新包：优先检查 `<steam_root>/controller_base`，不存在时自动回落
+///   `<steam_root>/Steam.AppBundle/Steam/Contents/MacOS/controller_base`。
+pub fn resolve_controller_base_dir(steam_root: &Path) -> PathBuf {
+    let direct = steam_root.join("controller_base");
+    if direct.is_dir() {
+        return direct;
+    }
+    let mac_bundle = steam_root
+        .join("Steam.AppBundle")
+        .join("Steam")
+        .join("Contents")
+        .join("MacOS")
+        .join("controller_base");
+    if mac_bundle.is_dir() {
+        return mac_bundle;
+    }
+    direct
+}
+
 /// 克隆基线 VDF 并生成 `triton` 桌面模板文本（Mapped 模式）。
 ///
-/// `baseline_vdf_path` 为 `None` 时自动读取 `<Steam>\controller_base\desktop_neptune.vdf`；
+/// `baseline_vdf_path` 为 `None` 时自动读取 `<Steam>/controller_base/desktop_neptune.vdf`
+/// （macOS 自动兼容 `Steam.AppBundle/Steam/Contents/MacOS/controller_base/desktop_neptune.vdf`）；
 /// 该文件或显式传入路径不可用时回退内置最小合法基线。
 pub fn generate_triton_template_vdf(
     profile: &SteamSyncProfile,
@@ -206,7 +241,7 @@ pub fn generate_triton_template_vdf(
     let resolved_path: Option<PathBuf> = match baseline_vdf_path {
         Some(p) => Some(p.to_path_buf()),
         None => detect_steam_install_dir().and_then(|root| {
-            let candidate = root.join("controller_base").join("desktop_neptune.vdf");
+            let candidate = resolve_controller_base_dir(&root).join("desktop_neptune.vdf");
             candidate.is_file().then_some(candidate)
         }),
     };
@@ -261,10 +296,11 @@ pub fn sync_template_to_steam(
 
     let root = resolve_existing_steam_dir(requested_dir)?;
     let file_name = normalize_output_file_name(output_file_name, mode)?;
-    let template_dir = root.join("controller_base").join("templates");
+    let controller_base_dir = resolve_controller_base_dir(&root);
+    let template_dir = controller_base_dir.join("templates");
     let target_path = normalize_path_buf(&template_dir.join(&file_name));
 
-    let baseline_candidate = root.join("controller_base").join("desktop_neptune.vdf");
+    let baseline_candidate = controller_base_dir.join("desktop_neptune.vdf");
     let baseline_path = baseline_candidate
         .is_file()
         .then_some(baseline_candidate.as_path());
@@ -1175,7 +1211,7 @@ fn resolve_required_real_baseline(baseline_vdf_path: Option<&Path>) -> Result<Pa
     }
 
     if let Some(steam_root) = detect_steam_install_dir() {
-        let candidate = steam_root.join("controller_base").join("desktop_neptune.vdf");
+        let candidate = resolve_controller_base_dir(&steam_root).join("desktop_neptune.vdf");
         if candidate.is_file() {
             return Ok(normalize_path_buf(&candidate));
         }

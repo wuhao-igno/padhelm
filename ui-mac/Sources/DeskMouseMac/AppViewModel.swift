@@ -1,0 +1,236 @@
+import AppKit
+import ApplicationServices
+import Combine
+import Foundation
+import IOKit.hid
+
+/// macOS 菜单栏与设置窗口共享状态源（零 FFI 驱动 `DaemonProcessHost` + `DaemonCliClient`）。
+@MainActor
+final class AppViewModel: ObservableObject {
+    @Published var runtimeStatus: RuntimeStatusDTO?
+    @Published var config: AppConfigDTO?
+    @Published var permissions = MacPermissionSnapshot(
+        accessibilityGranted: false,
+        inputMonitoringGranted: false
+    )
+    @Published var autoStartEnabled = false
+    @Published var daemonReadyVersion: String?
+    @Published var lastErrorBanner: String?
+    @Published var lastActionNotice: String?
+    @Published var logs: [LogEntry] = []
+
+    private let host = DaemonProcessHost()
+    private let cli = DaemonCliClient()
+    private var permissionTimer: Timer?
+    private var isShuttingDown = false
+
+    init() {
+        refreshPermissions()
+        wireDaemonHost()
+        startDaemonAndLoadInitialState()
+        startPermissionPolling()
+    }
+
+    var menuBarIconName: String {
+        if !permissions.allGranted {
+            return "exclamationmark.triangle"
+        }
+        switch runtimeStatus?.state {
+        case "Active":
+            return "gamecontroller.fill"
+        case "YieldedToSteam":
+            return "pause.circle"
+        case "Paused":
+            return "pause.circle.fill"
+        case "Error":
+            return "exclamationmark.circle"
+        default:
+            return "gamecontroller"
+        }
+    }
+
+    var isPaused: Bool {
+        runtimeStatus?.state == "Paused"
+    }
+
+    func shutdown() {
+        isShuttingDown = true
+        permissionTimer?.invalidate()
+        permissionTimer = nil
+        host.stop()
+    }
+
+    func togglePause() {
+        if isPaused {
+            host.sendResume()
+            appendLog(level: "info", message: "已请求恢复桌面鼠输入。")
+        } else {
+            host.sendPause()
+            appendLog(level: "info", message: "已请求暂停桌面鼠输入。")
+        }
+    }
+
+    func reloadNow() {
+        host.sendReload()
+        Task { await loadConfigAndAutoStart() }
+    }
+
+    func setManualYield(_ active: Bool) {
+        host.sendYield(active: active)
+    }
+
+    func updateConfigField(key: String, value: String) {
+        Task {
+            do {
+                let updated = try await cli.setConfig(key: key, value: value)
+                self.config = updated
+                self.lastErrorBanner = nil
+                self.host.sendReload()
+            } catch {
+                self.lastErrorBanner = error.localizedDescription
+                self.appendLog(level: "error", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func resetConfigToDefault() {
+        Task {
+            do {
+                let updated = try await cli.resetConfig()
+                self.config = updated
+                self.lastErrorBanner = nil
+                self.lastActionNotice = "已恢复默认配置并热重载。"
+                self.host.sendReload()
+            } catch {
+                self.lastErrorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func syncSteamTemplate(mode: String, apply: Bool) {
+        Task {
+            do {
+                let res = try await cli.syncSteam(mode: mode, apply: apply)
+                self.lastErrorBanner = nil
+                let target = res.targetPath ?? "（未知路径）"
+                self.lastActionNotice = apply
+                    ? "已写入并校验 Steam 模板（\(mode)）：\(target)"
+                    : "dry-run 预览通过（\(mode)）：\(target)"
+                self.appendLog(level: "info", message: self.lastActionNotice ?? "")
+            } catch {
+                self.lastErrorBanner = error.localizedDescription
+                self.appendLog(level: "error", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func setAutoStart(_ enabled: Bool) {
+        Task {
+            do {
+                let res = try await cli.setAutoStart(enabled: enabled)
+                self.autoStartEnabled = res.enabled ?? enabled
+                self.lastErrorBanner = nil
+                self.lastActionNotice = enabled ? "已启用登录自启（LaunchAgent）。" : "已关闭登录自启。"
+            } catch {
+                self.lastErrorBanner = error.localizedDescription
+            }
+        }
+    }
+
+    func refreshPermissions() {
+        let ax = AXIsProcessTrusted()
+        let hid = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+        let next = MacPermissionSnapshot(accessibilityGranted: ax, inputMonitoringGranted: hid)
+        if next != permissions {
+            permissions = next
+        }
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openInputMonitoringSettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+        ) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func wireDaemonHost() {
+        host.onEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch event {
+                case .ready(let pid, let version):
+                    self.daemonReadyVersion = version
+                    self.lastErrorBanner = nil
+                    self.appendLog(level: "info", message: "desk-daemon v\(version) 已就绪（PID \(pid)）。")
+                case .status(let status):
+                    self.runtimeStatus = status
+                case .log(let level, let message):
+                    self.appendLog(level: level, message: message)
+                case .radial:
+                    break
+                case .unknown(let raw):
+                    self.appendLog(level: "warn", message: "未识别事件：\(raw)")
+                }
+            }
+        }
+
+        host.onExit = { [weak self] code in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isShuttingDown else { return }
+                self.appendLog(level: "warn", message: "desk-daemon 意外退出（退出码 \(code)），2 秒后自动拉起…")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !self.isShuttingDown else { return }
+                self.startDaemonOnly()
+            }
+        }
+    }
+
+    private func startDaemonAndLoadInitialState() {
+        startDaemonOnly()
+        Task { await loadConfigAndAutoStart() }
+    }
+
+    private func startDaemonOnly() {
+        do {
+            try host.start()
+        } catch {
+            lastErrorBanner = error.localizedDescription
+            appendLog(level: "error", message: error.localizedDescription)
+        }
+    }
+
+    private func loadConfigAndAutoStart() async {
+        do {
+            self.config = try await cli.getConfig()
+        } catch {
+            self.lastErrorBanner = error.localizedDescription
+        }
+        if let auto = try? await cli.getAutoStartStatus() {
+            self.autoStartEnabled = auto.enabled ?? false
+        }
+    }
+
+    private func startPermissionPolling() {
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshPermissions()
+            }
+        }
+    }
+
+    private func appendLog(level: String, message: String) {
+        logs.append(LogEntry(timestamp: Date(), level: level, message: message))
+        if logs.count > 50 {
+            logs.removeFirst(logs.count - 50)
+        }
+    }
+}

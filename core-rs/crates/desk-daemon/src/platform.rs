@@ -205,3 +205,129 @@ pub fn start_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
 pub fn stop_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
     get_audio_haptics_status(config)
 }
+
+// =========================================================================
+// macOS 实现
+// =========================================================================
+
+#[cfg(target_os = "macos")]
+pub use desk_platform_mac::paths::{
+    default_config_path, default_executable_path, default_status_path, normalize_absolute_path,
+    status_path_for_config,
+};
+#[cfg(target_os = "macos")]
+pub use desk_platform_mac::process::is_pid_alive;
+#[cfg(target_os = "macos")]
+pub use desk_platform_mac::sdl3::{probe_controllers, ControllerProbeResult};
+
+#[cfg(target_os = "macos")]
+pub const AUTOSTART_TASK_NAME: &str =
+    desk_platform_mac::autostart::LaunchAgentAutoStart::DEFAULT_TASK_NAME;
+
+#[cfg(target_os = "macos")]
+pub const VIRTUAL_HID_BACKEND_KIND: InputBackendKind = InputBackendKind::MacCoreGraphics;
+
+/// macOS 端与 Windows `VhfInterfaceProbeResult` 兼容的权限/后端探测结构。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct VhfInterfaceProbeResult {
+    pub interface_present: bool,
+    pub device_path: Option<String>,
+    pub can_open_control: bool,
+    pub access_denied: bool,
+    pub version: Option<desk_core::input::vhf::VhfVersionInfo>,
+    pub error_message: Option<String>,
+}
+
+/// macOS 端与 Windows `AudioHapticsStatus` 兼容的状态占位（音频转震动为远期可选项，一期未启用）。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct AudioHapticsStatus {
+    pub is_running: bool,
+    pub pid: Option<u32>,
+    pub executable_path: String,
+    pub file_exists: bool,
+    pub has_auto_install_usbpcap_warning: bool,
+    pub message: String,
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_current_process_administrator() -> bool {
+    // macOS 用户级 LaunchAgent 与 TCC 权限不需要 root 权限
+    true
+}
+
+#[cfg(target_os = "macos")]
+pub fn probe_steam() -> Result<SteamProbeResult, String> {
+    use desk_core::coexistence::SteamProbe;
+    let mut probe = desk_platform_mac::steam_probe::MacSteamProcessProbe::new();
+    Ok(probe.probe())
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_steam_registry_hint() -> SteamRegistryHint {
+    SteamRegistryHint::default()
+}
+
+#[cfg(target_os = "macos")]
+pub fn probe_virtual_hid() -> Result<VhfInterfaceProbeResult, String> {
+    let perms = desk_platform_mac::permissions::probe_mac_permissions();
+    let ready = perms.accessibility_granted && perms.input_monitoring_granted;
+    Ok(VhfInterfaceProbeResult {
+        interface_present: true,
+        device_path: Some("CoreGraphics + IOKit HID".to_string()),
+        can_open_control: ready,
+        access_denied: !ready,
+        version: ready.then_some(desk_core::input::vhf::VhfVersionInfo {
+            struct_size: 16,
+            protocol_version: 1,
+            driver_major: 2,
+            driver_minor: 0,
+            driver_patch: 0,
+            reserved: 0,
+        }),
+        error_message: perms.guidance,
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_autostart_enabled(exe_path: &Path) -> Result<bool, String> {
+    desk_platform_mac::autostart::LaunchAgentAutoStart::new(exe_path)?.is_enabled()
+}
+
+#[cfg(target_os = "macos")]
+pub fn build_autostart_xml(exe_path: &Path) -> Result<String, String> {
+    Ok(desk_platform_mac::autostart::LaunchAgentAutoStart::new(exe_path)?.build_plist_xml())
+}
+
+#[cfg(target_os = "macos")]
+pub fn enable_autostart(exe_path: &Path) -> Result<(), String> {
+    desk_platform_mac::autostart::LaunchAgentAutoStart::new(exe_path)?.enable()
+}
+
+#[cfg(target_os = "macos")]
+pub fn disable_autostart(exe_path: &Path) -> Result<(), String> {
+    desk_platform_mac::autostart::LaunchAgentAutoStart::new(exe_path)?.disable()
+}
+
+#[cfg(target_os = "macos")]
+pub fn get_audio_haptics_status(config: &AudioHapticsConfig) -> AudioHapticsStatus {
+    AudioHapticsStatus {
+        is_running: false,
+        pid: None,
+        executable_path: config.executable_path.clone(),
+        file_exists: false,
+        has_auto_install_usbpcap_warning: false,
+        message: "音频转震动伴侣驱动目前仅支持 Windows，macOS 一期未启用。".to_string(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn start_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
+    get_audio_haptics_status(config)
+}
+
+#[cfg(target_os = "macos")]
+pub fn stop_audio_haptics(config: &AudioHapticsConfig) -> AudioHapticsStatus {
+    get_audio_haptics_status(config)
+}

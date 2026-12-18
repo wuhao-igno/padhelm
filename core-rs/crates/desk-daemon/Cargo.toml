@@ -20,3 +20,6 @@ desk-platform-win = { path = "../desk-platform-win" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 desk-platform-linux = { path = "../desk-platform-linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+desk-platform-mac = { path = "../desk-platform-mac" }

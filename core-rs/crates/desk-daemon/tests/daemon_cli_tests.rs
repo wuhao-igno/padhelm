@@ -430,6 +430,8 @@ fn cli_status_detects_missing_stale_live_and_corrupt_status_files() {
     assert_eq!(s1["inputBackend"], "VhfVirtualHid");
     #[cfg(target_os = "linux")]
     assert_eq!(s1["inputBackend"], "LinuxUinput");
+    #[cfg(target_os = "macos")]
+    assert_eq!(s1["inputBackend"], "MacCoreGraphics");
     assert_eq!(s1["virtualHidReady"], true);
     assert_eq!(s1["virtualHidVersion"], "1.4.0");
     // 只读 status 不得自动创建 config.json
@@ -631,6 +633,11 @@ fn cli_autostart_audio_haptics_and_probe_json_contracts() {
         .as_str()
         .unwrap()
         .contains("plasma-workspace.target"));
+    #[cfg(target_os = "macos")]
+    assert!(x["xml"]
+        .as_str()
+        .unwrap()
+        .contains("io.github.wuhao-igno.deskmouse"));
 
     // autostart on without admin -> exit 1 + permission_denied
     let (code, out, _) = run_cli(&env, &["autostart", "on", "--json"]);

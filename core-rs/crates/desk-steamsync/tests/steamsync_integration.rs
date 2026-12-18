@@ -1056,3 +1056,40 @@ fn neptune_blank_template_disables_all_except_view_show_keyboard() {
         "controller_action SHOW_KEYBOARD"
     );
 }
+
+#[test]
+fn macos_steam_app_bundle_controller_base_path_splitting() {
+    use desk_steamsync::{
+        resolve_controller_base_dir, sync_template_to_steam, SteamSyncProfile, SteamTemplateMode,
+        BLANK_TEMPLATE_FILE_NAME,
+    };
+
+    let tmp = TempDirGuard::new("macos-app-bundle");
+    // 模拟 macOS 真实目录拆分：数据根在 Steam/，controller_base 在 Steam.AppBundle/Steam/Contents/MacOS/controller_base
+    let bundle_cb = tmp
+        .path
+        .join("Steam.AppBundle")
+        .join("Steam")
+        .join("Contents")
+        .join("MacOS")
+        .join("controller_base");
+    fs::create_dir_all(&bundle_cb).unwrap();
+    let sample = desk_steamsync::builtin_baseline::create();
+    fs::write(bundle_cb.join("desktop_neptune.vdf"), vdf::serialize(&sample)).unwrap();
+
+    assert_eq!(resolve_controller_base_dir(&tmp.path), bundle_cb);
+
+    let result = sync_template_to_steam(
+        &SteamSyncProfile::default(),
+        false,
+        Some(&tmp.path),
+        None,
+        SteamTemplateMode::BlankPassthrough,
+    )
+    .expect("macOS Steam.AppBundle 路径下生成 Blank 模板应成功");
+
+    assert!(result.written);
+    assert!(result.verified);
+    assert!(result.target_path.contains("Steam.AppBundle"));
+    assert!(result.target_path.ends_with(BLANK_TEMPLATE_FILE_NAME));
+}

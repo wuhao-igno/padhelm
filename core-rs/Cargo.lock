@@ -17,6 +17,7 @@ version = "2.0.0"
 dependencies = [
  "desk-core",
  "desk-platform-linux",
+ "desk-platform-mac",
  "desk-platform-win",
  "desk-steamsync",
  "serde",
@@ -25,6 +26,17 @@ dependencies = [
 
 [[package]]
 name = "desk-platform-linux"
+version = "2.0.0"
+dependencies = [
+ "desk-core",
+ "desk-steamsync",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "desk-platform-mac"
 version = "2.0.0"
 dependencies = [
  "desk-core",

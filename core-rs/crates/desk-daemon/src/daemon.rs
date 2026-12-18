@@ -38,6 +38,15 @@ use desk_platform_linux::steam_probe::LinuxSteamProbe;
 #[cfg(target_os = "linux")]
 use desk_platform_linux::uinput_injector::LinuxUinputInjector;
 
+#[cfg(target_os = "macos")]
+use desk_platform_mac::mac_injector::MacCgInputInjector;
+#[cfg(target_os = "macos")]
+use desk_platform_mac::process::install_signal_handler;
+#[cfg(target_os = "macos")]
+use desk_platform_mac::sdl3::MacSdl3ControllerBackend;
+#[cfg(target_os = "macos")]
+use desk_platform_mac::steam_probe::MacSteamProcessProbe;
+
 use crate::control::{
     spawn_control_reader, ControlChannelMsg, ControlCommand, ControlEvent, LogLevel,
     NdjsonEventSink, NdjsonRadialMenuHost,
@@ -163,6 +172,8 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
     let _ctrl_guard = install_console_ctrl_handler(stop_requested.clone(), cleanup_done.clone());
     #[cfg(target_os = "linux")]
     let _ctrl_guard = install_signal_handler(stop_requested.clone());
+    #[cfg(target_os = "macos")]
+    let _ctrl_guard = install_signal_handler(stop_requested.clone());
 
     let config_store = ConfigStore::new(&options.config_path);
     let status_store_engine = RuntimeStatusStore::new(&options.status_path);
@@ -185,6 +196,16 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         let injector = LinuxUinputInjector::new();
         let steam_watcher =
             SteamWatcher::new(LinuxSteamProbe::new(), SteamCoexistenceMode::OffOnlyInGame);
+        (backend, haptic_feedback, injector, steam_watcher)
+    };
+
+    #[cfg(target_os = "macos")]
+    let (backend, haptic_feedback, injector, steam_watcher) = {
+        let backend = MacSdl3ControllerBackend::new(None);
+        let haptic_feedback = backend.haptic_feedback_trait();
+        let injector = MacCgInputInjector::new();
+        let steam_watcher =
+            SteamWatcher::new(MacSteamProcessProbe::new(), SteamCoexistenceMode::OffWhileSteam);
         (backend, haptic_feedback, injector, steam_watcher)
     };
 
@@ -357,11 +378,11 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
                 break;
             }
             let remaining = next_tick - now_wait;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 std::thread::sleep(remaining);
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             {
                 if remaining > Duration::from_millis(2) {
                     std::thread::sleep(remaining - Duration::from_millis(1));
