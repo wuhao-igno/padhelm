@@ -287,6 +287,7 @@ public sealed class DaemonAppConfig
                 {
                     ["East"] = "Key: Backspace",
                     ["South"] = "Key: Space",
+                    ["North"] = "KeyCombo: LeftAlt+Tab",
                 },
             },
         };

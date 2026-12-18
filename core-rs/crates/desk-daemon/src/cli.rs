@@ -265,7 +265,7 @@ const CONFIG_FIELDS: &[ConfigFieldInfo] = &[
     ConfigFieldInfo {
         name: "leftTriggerHold.enabled",
         field_type: "boolean",
-        description: "是否启用左扳机（LT）组合键修饰层（默认开启；含 LT+B=Backspace、LT+A=Space）。",
+        description: "是否启用左扳机（LT）组合键修饰层（默认开启；含 LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab）。",
         default_value: || json!(true),
         constraint: "true 或 false。",
         allowed_values: Some(&["true", "false"]),
@@ -320,7 +320,7 @@ const COMMAND_INFOS: &[CommandInfo] = &[
     CommandInfo {
         name: "config reset",
         usage: "config reset [--json]",
-        description: "重置为默认配置（12 条基础绑定 + 启用 LT 组合键层，含 LT+B=Backspace、LT+A=Space）。",
+        description: "重置为默认配置（12 条基础绑定 + 启用 LT 组合键层，含 LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab）。",
         requires_admin: false,
     },
     CommandInfo {
@@ -2753,7 +2753,7 @@ fn build_schema_json() -> Value {
         },
         "notes": [
             "所有修改 config.json 的命令都经 ConfigStore 原子保存；运行中的 desk-daemon 会通过防抖轮询自动热重载，无需重启。",
-            "v2.0.0 默认启用 leftTriggerHold（LT+B=Backspace、LT+A=Space），可通过 config set leftTriggerHold.enabled 与 config bind --layer leftTrigger 管理。",
+            "v2.0.0 默认启用 leftTriggerHold（LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab），可通过 config set leftTriggerHold.enabled 与 config bind --layer leftTrigger 管理。",
             "sync-steam 默认 dry-run 只读；只有显式 --apply 才会写入 Steam 目录。",
             "sync-steam --mode blank 克隆真实 desktop_neptune.vdf，把全部 group 设为 disabled 并删除 inputs/settings/gameactions，生成配 OffOnlyInGame 的全清零布局；找不到真实基线会直接报错。",
             "autostart on/off 需要管理员权限；xml 与 status 不需要。",

@@ -498,10 +498,10 @@
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
                                     VerticalAlignment="Center">
-                            <TextBlock x:Name="LeftLayerBindingCountText" Text="LT 层有效绑定 2 个"
+                            <TextBlock x:Name="LeftLayerBindingCountText" Text="LT 层有效绑定 3 个"
                                        FontSize="12" Opacity="0.65" VerticalAlignment="Center" />
                             <Button x:Name="ResetLeftLayerButton"
-                                    Content="恢复默认 LT 组合键（LT+B=删除、LT+A=空格）"
+                                    Content="恢复默认 LT 组合键（B=删除、A=空格、Y=切窗口）"
                                     Click="ResetLeftLayerButton_Click" Padding="12,5" FontSize="12" />
                         </StackPanel>
                     </Grid>
@@ -513,7 +513,7 @@
 
                     <InfoBar IsOpen="True" IsClosable="False" Severity="Informational"
                              Title="LT 组合键规则"
-                             Message="按住左扳机 ≥ 0.65 进入 LT 组合层（低于 0.45 退出）；未单独配置的按键自动回落基础键位。默认：LT + B = Backspace（删除）、LT + A = Space（空格）；选「未绑定」会清除该槽位并回落基础键位。" />
+                             Message="按住左扳机 ≥ 0.65 进入 LT 组合层（低于 0.45 退出）；未单独配置的按键自动回落基础键位。默认：LT + B = Backspace（删除）、LT + A = Space（空格）、LT + Y = Alt+Tab（切窗口，按住 LT 可连按 Y 选窗，松开 LT 确认）；选「未绑定」会清除该槽位并回落基础键位。" />
 
                     <Grid ColumnSpacing="24" RowSpacing="8">
                         <Grid.ColumnDefinitions>

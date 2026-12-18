@@ -362,6 +362,7 @@ impl MacCgInputInjector {
         #[cfg(target_os = "macos")]
         let event_source = unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) };
 
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut injector = Self {
             #[cfg(target_os = "macos")]
             event_source,

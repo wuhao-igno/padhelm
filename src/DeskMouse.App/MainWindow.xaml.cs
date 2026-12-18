@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
     {
         ("East", "Key: Backspace"),
         ("South", "Key: Space"),
+        ("North", "KeyCombo: LeftAlt+Tab"),
     };
 
     private static readonly Dictionary<string, string> ButtonAliases = new(StringComparer.OrdinalIgnoreCase)
@@ -70,6 +71,7 @@ public sealed partial class MainWindow : Window
         new("Enter", "Key: Return"),
         new("Esc", "Key: Escape"),
         new("右 Ctrl", "Key: RightControl"),
+        new("右 Alt", "Key: RightAlt"),
         new("方向键 上", "Key: Up"),
         new("方向键 下", "Key: Down"),
         new("方向键 左", "Key: Left"),
@@ -77,6 +79,12 @@ public sealed partial class MainWindow : Window
         new("Backspace（删除）", "Key: Backspace"),
         new("Space（空格）", "Key: Space"),
         new("Tab", "Key: Tab"),
+        new("切换窗口（Alt+Tab）", "KeyCombo: LeftAlt+Tab"),
+        new("任务视图（Win+Tab）", "KeyCombo: LeftWindows+Tab"),
+        new("关闭标签（Ctrl+W）", "KeyCombo: LeftControl+W"),
+        new("复制（Ctrl+C）", "KeyCombo: LeftControl+C"),
+        new("粘贴（Ctrl+V）", "KeyCombo: LeftControl+V"),
+        new("撤销（Ctrl+Z）", "KeyCombo: LeftControl+Z"),
         new("音量+", "Key: VolumeUp"),
         new("音量-", "Key: VolumeDown"),
         new("播放暂停", "Key: MediaPlayPause"),
@@ -763,6 +771,11 @@ public sealed partial class MainWindow : Window
         {
             var kind = trimmed[..colon].Trim();
             var val = trimmed[(colon + 1)..].Trim();
+            if (string.Equals(kind, "KeyCombo", StringComparison.OrdinalIgnoreCase))
+            {
+                val = string.Join("+", val.Split('+').Select(p => p.Trim()));
+            }
+
             return $"{kind}: {val}";
         }
 
@@ -1464,7 +1477,7 @@ public sealed partial class MainWindow : Window
             _configSignature = TryGetConfigSignature();
             await _daemonHost.SendReloadAsync();
             ApplyConfigToUi(_uiConfig);
-            AppendLog("已恢复默认 LT 组合键（开启 LT 层，LT+B=Backspace、LT+A=Space）并热重载。");
+            AppendLog("已恢复默认 LT 组合键（开启 LT 层，LT+B=Backspace、LT+A=Space、LT+Y=Alt+Tab）并热重载。");
         }
         catch (Exception ex)
         {

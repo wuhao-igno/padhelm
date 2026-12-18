@@ -33,7 +33,8 @@
       Scope="perMachine"
       Compressed="yes">
 
-    <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 Steam Controller 桌面鼠，请先卸载旧版本。" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="已安装更高版本的 Steam Controller 桌面鼠，请先卸载旧版本。" />
     <MediaTemplate EmbedCab="yes" />
 
     <Feature Id="MainFeature" Title="Steam Controller 桌面鼠" Level="1">
