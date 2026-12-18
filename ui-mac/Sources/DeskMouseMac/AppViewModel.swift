@@ -147,6 +147,11 @@ final class AppViewModel: ObservableObject {
     }
 
     func openAccessibilitySettings() {
+        // 先调用带 prompt 选项的 AX API，确保系统把本 App 登记进「辅助功能」列表
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+        refreshPermissions()
+
         if let url = URL(
             string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         ) {
@@ -155,6 +160,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func openInputMonitoringSettings() {
+        // 先调用 IOHIDRequestAccess，确保系统把本 App 登记进「输入监控」列表并弹出授权提示
+        _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+        refreshPermissions()
+
         if let url = URL(
             string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
         ) {

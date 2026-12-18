@@ -52,10 +52,24 @@ pub const K_IO_HID_REQUEST_TYPE_LISTEN_EVENT: u32 = 1;
 pub const K_IO_HID_ACCESS_TYPE_GRANTED: u32 = 0;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CGPoint {
     pub x: f64,
     pub y: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CGSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CGRect {
+    pub origin: CGPoint,
+    pub size: CGSize,
 }
 
 pub type SighandlerT = extern "C" fn(c_int);
@@ -99,6 +113,12 @@ extern "C" {
     pub fn CGEventSetFlags(event: *mut c_void, flags: u64);
     pub fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     pub fn CGEventPost(tap: u32, event: *mut c_void);
+    pub fn CGGetActiveDisplayList(
+        max_displays: u32,
+        active_displays: *mut u32,
+        display_count: *mut u32,
+    ) -> i32;
+    pub fn CGDisplayBounds(display: u32) -> CGRect;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]

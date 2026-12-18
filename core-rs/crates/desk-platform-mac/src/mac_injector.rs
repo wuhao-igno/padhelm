@@ -4,6 +4,8 @@
 //! - 键盘与独立修饰键：维护聚合修饰键位图，单按修饰键（如 `RightControl` 唤起豆包语音）发送 `kCGEventFlagsChanged`。
 
 use std::collections::HashSet;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
 
 use desk_core::config::SystemActionType;
 use desk_core::input::{
@@ -14,13 +16,13 @@ use crate::permissions::probe_mac_permissions;
 
 #[cfg(target_os = "macos")]
 use crate::mac_ffi::{
-    self, CFRelease, CGEventCreate, CGEventCreateKeyboardEvent, CGEventCreateMouseEvent,
-    CGEventCreateScrollWheelEvent2, CGEventGetLocation, CGEventPost, CGEventSetFlags,
-    CGEventSetIntegerValueField, CGEventSetType, CGEventSourceCreate, CGPoint,
-    K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_LEFT_MOUSE_DRAGGED,
-    K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED, K_CG_EVENT_OTHER_MOUSE_DOWN,
-    K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP, K_CG_EVENT_RIGHT_MOUSE_DOWN,
-    K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
+    self, CFRelease, CGDisplayBounds, CGEventCreate, CGEventCreateKeyboardEvent,
+    CGEventCreateMouseEvent, CGEventCreateScrollWheelEvent2, CGEventGetLocation, CGEventPost,
+    CGEventSetFlags, CGEventSetIntegerValueField, CGEventSetType, CGEventSourceCreate,
+    CGGetActiveDisplayList, CGPoint, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_LEFT_MOUSE_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_EVENT_LEFT_MOUSE_UP, K_CG_EVENT_MOUSE_MOVED,
+    K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP,
+    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
     K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE, K_CG_HID_EVENT_TAP, K_CG_MOUSE_BUTTON_CENTER,
     K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_DELTA_X,
     K_CG_MOUSE_EVENT_DELTA_Y, K_CG_SCROLL_EVENT_UNIT_PIXEL,
@@ -29,12 +31,132 @@ use crate::mac_ffi::{
 /// macOS 像素级平滑滚轮每标准刻度对应的像素步长（12 px 兼顾顺滑度与滚动速度）。
 pub const SCROLL_PIXELS_PER_DETENT: i32 = 12;
 
-/// CoreGraphics 修饰键位图常量（跨平台可用于离线单测）。
+/// 显示器右/下边缘钳制留白（1/256 pt，与 WindowServer 内部定点数右边缘一致）：
+/// 既保证坐标严格 `< max_x / max_y` 绝不越界导致拉回卡顿，又紧贴最外缘 1px 触发区以便唤出自动隐藏 Dock 与触发角。
+pub const DISPLAY_EDGE_EPSILON: f64 = 1.0 / 256.0;
+
+#[cfg(target_os = "macos")]
+const DISPLAY_CACHE_TTL: Duration = Duration::from_secs(2);
+
+/// 跨平台显示器边界矩形（用于多显示器无缝跨屏与桌面外缘精准钳制，可完全离线单测）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayRect {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl DisplayRect {
+    pub const fn new(min_x: f64, min_y: f64, width: f64, height: f64) -> Self {
+        Self {
+            min_x,
+            min_y,
+            width,
+            height,
+        }
+    }
+
+    pub fn max_x(self) -> f64 {
+        self.min_x + self.width
+    }
+
+    pub fn max_y(self) -> f64 {
+        self.min_y + self.height
+    }
+
+    pub fn contains(self, x: f64, y: f64) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && x >= self.min_x
+            && x < self.max_x()
+            && y >= self.min_y
+            && y < self.max_y()
+    }
+
+    /// 将点钳制到当前显示器的合法有效范围内 `[min, max - DISPLAY_EDGE_EPSILON]`。
+    pub fn clamp_point(self, x: f64, y: f64) -> (f64, f64) {
+        let hi_x = (self.max_x() - DISPLAY_EDGE_EPSILON).max(self.min_x);
+        let hi_y = (self.max_y() - DISPLAY_EDGE_EPSILON).max(self.min_y);
+        (x.clamp(self.min_x, hi_x), y.clamp(self.min_y, hi_y))
+    }
+
+    /// 点到矩形的平方欧氏距离（点在矩形内为 0）。
+    fn distance_sq(self, x: f64, y: f64) -> f64 {
+        let (cx, cy) = self.clamp_point(x, y);
+        let dx = x - cx;
+        let dy = y - cy;
+        dx * dx + dy * dy
+    }
+}
+
+/// 将相对位移 `(dx, dy)` 应用到当前光标 `(cur_x, cur_y)`，并在多显示器桌面边界内精准钳制：
+/// - 若目标点落在任意活跃显示器内，直接采用（支持多屏无缝跨屏）；
+/// - 否则尝试单轴滑移（避免多屏高度不等时斜撞边角卡死）；
+/// - 撞到桌面最外缘时钳制在当前显示器有效边缘 `[min, max - DISPLAY_EDGE_EPSILON]`，
+///   避免越界坐标引发拉回卡顿，同时保持光标停在最外缘 1px 触发区以配合 `deltaX/deltaY` 唤出自动隐藏 Dock。
+pub fn clamp_cursor_to_displays(
+    cur_x: f64,
+    cur_y: f64,
+    dx: f64,
+    dy: f64,
+    displays: &[DisplayRect],
+) -> (f64, f64) {
+    let raw_x = cur_x + dx;
+    let raw_y = cur_y + dy;
+    if displays.is_empty() {
+        return (raw_x, raw_y);
+    }
+
+    // 1. 目标点直接落在任意显示器内（单屏内部移动或跨屏进入相邻显示器）
+    if displays.iter().any(|d| d.contains(raw_x, raw_y)) {
+        return (raw_x, raw_y);
+    }
+
+    // 2. 多屏高低落差处斜向移动：优先保留能进入/留在合法显示器内的单轴移动
+    if dx != 0.0 && dy != 0.0 {
+        if let Some(d) = displays.iter().find(|d| d.contains(raw_x, cur_y)) {
+            return d.clamp_point(raw_x, raw_y);
+        }
+        if let Some(d) = displays.iter().find(|d| d.contains(cur_x, raw_y)) {
+            return d.clamp_point(raw_x, raw_y);
+        }
+    }
+
+    // 3. 命中桌面外缘：归属到包含当前光标的显示器（若当前点已意外越界则选距离目标最近的显示器）
+    let anchor = displays
+        .iter()
+        .copied()
+        .find(|d| d.contains(cur_x, cur_y))
+        .or_else(|| {
+            displays.iter().copied().min_by(|a, b| {
+                a.distance_sq(raw_x, raw_y)
+                    .total_cmp(&b.distance_sq(raw_x, raw_y))
+            })
+        });
+
+    match anchor {
+        Some(d) => d.clamp_point(raw_x, raw_y),
+        None => (raw_x, raw_y),
+    }
+}
+
+/// CoreGraphics 修饰键位图常量（含设备级左右区分掩码 `NX_DEVICE*KEYMASK`，跨平台可用于离线单测）。
 pub const CG_FLAG_ALPHA_SHIFT: u64 = 0x0001_0000;
 pub const CG_FLAG_SHIFT: u64 = 0x0002_0000;
 pub const CG_FLAG_CONTROL: u64 = 0x0004_0000;
 pub const CG_FLAG_ALTERNATE: u64 = 0x0008_0000;
 pub const CG_FLAG_COMMAND: u64 = 0x0010_0000;
+
+/// `<IOKit/hidsystem/IOLLEvent.h>` 设备级左右修饰键位掩码（豆包等应用用于精确区分左右 Option / Control）。
+pub const CG_DEVICE_FLAG_LEFT_CONTROL: u64 = 0x0000_0001;
+pub const CG_DEVICE_FLAG_LEFT_SHIFT: u64 = 0x0000_0002;
+pub const CG_DEVICE_FLAG_RIGHT_SHIFT: u64 = 0x0000_0004;
+pub const CG_DEVICE_FLAG_LEFT_COMMAND: u64 = 0x0000_0008;
+pub const CG_DEVICE_FLAG_RIGHT_COMMAND: u64 = 0x0000_0010;
+pub const CG_DEVICE_FLAG_LEFT_ALT: u64 = 0x0000_0020;
+pub const CG_DEVICE_FLAG_RIGHT_ALT: u64 = 0x0000_0040;
+pub const CG_DEVICE_FLAG_RIGHT_CONTROL: u64 = 0x0000_2000;
 
 /// 将 `desk-core` 的 [`VirtualKeyCode`] 映射到 macOS `CGKeyCode`（`<HIToolbox/Events.h>`）。
 pub const fn virtual_key_to_cg_keycode(key: VirtualKeyCode) -> Option<u16> {
@@ -187,13 +309,17 @@ pub const fn virtual_key_to_cg_keycode(key: VirtualKeyCode) -> Option<u16> {
     })
 }
 
-/// 若虚拟键属于 macOS 独立修饰键，返回其对应的 `CGEventFlags` 掩码（需走 `kCGEventFlagsChanged`）。
+/// 若虚拟键属于 macOS 独立修饰键，返回其对应的 `CGEventFlags` 掩码（含左右设备级区分位，需走 `kCGEventFlagsChanged`）。
 pub const fn modifier_flag_for_key(key: VirtualKeyCode) -> Option<u64> {
     match key {
-        VirtualKeyCode::LeftShift | VirtualKeyCode::RightShift => Some(CG_FLAG_SHIFT),
-        VirtualKeyCode::LeftControl | VirtualKeyCode::RightControl => Some(CG_FLAG_CONTROL),
-        VirtualKeyCode::LeftAlt | VirtualKeyCode::RightAlt => Some(CG_FLAG_ALTERNATE),
-        VirtualKeyCode::LeftWindows | VirtualKeyCode::RightWindows => Some(CG_FLAG_COMMAND),
+        VirtualKeyCode::LeftShift => Some(CG_FLAG_SHIFT | CG_DEVICE_FLAG_LEFT_SHIFT),
+        VirtualKeyCode::RightShift => Some(CG_FLAG_SHIFT | CG_DEVICE_FLAG_RIGHT_SHIFT),
+        VirtualKeyCode::LeftControl => Some(CG_FLAG_CONTROL | CG_DEVICE_FLAG_LEFT_CONTROL),
+        VirtualKeyCode::RightControl => Some(CG_FLAG_CONTROL | CG_DEVICE_FLAG_RIGHT_CONTROL),
+        VirtualKeyCode::LeftAlt => Some(CG_FLAG_ALTERNATE | CG_DEVICE_FLAG_LEFT_ALT),
+        VirtualKeyCode::RightAlt => Some(CG_FLAG_ALTERNATE | CG_DEVICE_FLAG_RIGHT_ALT),
+        VirtualKeyCode::LeftWindows => Some(CG_FLAG_COMMAND | CG_DEVICE_FLAG_LEFT_COMMAND),
+        VirtualKeyCode::RightWindows => Some(CG_FLAG_COMMAND | CG_DEVICE_FLAG_RIGHT_COMMAND),
         VirtualKeyCode::CapsLock => Some(CG_FLAG_ALPHA_SHIFT),
         _ => None,
     }
@@ -216,6 +342,10 @@ pub fn select_drag_button(pressed_buttons: &HashSet<MouseButtonKind>) -> Option<
 pub struct MacCgInputInjector {
     #[cfg(target_os = "macos")]
     event_source: *mut std::ffi::c_void,
+    #[cfg(target_os = "macos")]
+    cached_displays: Vec<DisplayRect>,
+    #[cfg(target_os = "macos")]
+    last_display_refresh: Option<Instant>,
     pressed_keys: HashSet<VirtualKeyCode>,
     pressed_buttons: HashSet<MouseButtonKind>,
     accessibility_granted: bool,
@@ -232,13 +362,55 @@ impl MacCgInputInjector {
         #[cfg(target_os = "macos")]
         let event_source = unsafe { CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) };
 
-        Self {
+        let mut injector = Self {
             #[cfg(target_os = "macos")]
             event_source,
+            #[cfg(target_os = "macos")]
+            cached_displays: Vec::new(),
+            #[cfg(target_os = "macos")]
+            last_display_refresh: None,
             pressed_keys: HashSet::new(),
             pressed_buttons: HashSet::new(),
             accessibility_granted: perms.accessibility_granted,
             guidance: perms.guidance,
+        };
+        #[cfg(target_os = "macos")]
+        injector.refresh_displays();
+        injector
+    }
+
+    #[cfg(target_os = "macos")]
+    fn refresh_displays(&mut self) {
+        let mut ids = [0u32; 16];
+        let mut count = 0u32;
+        let rc = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+        if rc == 0 && count > 0 {
+            let mut list = Vec::with_capacity(count as usize);
+            for &id in ids.iter().take((count as usize).min(ids.len())) {
+                let b = unsafe { CGDisplayBounds(id) };
+                if b.size.width > 0.0 && b.size.height > 0.0 {
+                    list.push(DisplayRect::new(
+                        b.origin.x,
+                        b.origin.y,
+                        b.size.width,
+                        b.size.height,
+                    ));
+                }
+            }
+            if !list.is_empty() {
+                self.cached_displays = list;
+            }
+        }
+        self.last_display_refresh = Some(Instant::now());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ensure_displays_fresh(&mut self) {
+        let expired = self
+            .last_display_refresh
+            .is_none_or(|t| t.elapsed() >= DISPLAY_CACHE_TTL);
+        if expired || self.cached_displays.is_empty() {
+            self.refresh_displays();
         }
     }
 
@@ -314,11 +486,16 @@ impl IInputInjector for MacCgInputInjector {
     fn move_mouse(&mut self, dx: i32, dy: i32) {
         #[cfg(target_os = "macos")]
         if dx != 0 || dy != 0 {
+            self.ensure_displays_fresh();
             let cur = self.current_cursor_location();
-            let target = CGPoint {
-                x: cur.x + f64::from(dx),
-                y: cur.y + f64::from(dy),
-            };
+            let (tx, ty) = clamp_cursor_to_displays(
+                cur.x,
+                cur.y,
+                f64::from(dx),
+                f64::from(dy),
+                &self.cached_displays,
+            );
+            let target = CGPoint { x: tx, y: ty };
             let (ev_type, btn) = match select_drag_button(&self.pressed_buttons) {
                 Some(MouseButtonKind::Left) => {
                     (K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_MOUSE_BUTTON_LEFT)
@@ -485,6 +662,8 @@ impl IInputInjector for MacCgInputInjector {
         let perms = probe_mac_permissions();
         self.accessibility_granted = perms.accessibility_granted;
         self.guidance = perms.guidance;
+        #[cfg(target_os = "macos")]
+        self.refresh_displays();
     }
 }
 
