@@ -5,7 +5,8 @@
 #   ./scripts/build-mac.sh
 # 可选环境变量：
 #   SDL3_DYLIB=/opt/homebrew/lib/libSDL3.dylib   # 显式指定 libSDL3.dylib 路径
-#   DESK_MOUSE_SIGN_IDENTITY="DeskMouse Local"   # 强烈建议配置固定本地自签证书名，防止重编译掉 TCC 权限
+#   DESK_MOUSE_SIGN_IDENTITY="..."               # 可选：显式指定外部钥匙串签名身份；留空时自动复用 .local-signing/ 固定本机签名
+#   DESK_MOUSE_SIGNING_DIR="..."                 # 可选：自定义本机固定签名目录（默认 <repo>/.local-signing）
 #   SKIP_TESTS=1                                 # 跳过 cargo clippy / cargo test
 
 set -euo pipefail
@@ -61,21 +62,60 @@ fi
 if [[ -n "${SDL3_CANDIDATE}" && -f "${SDL3_CANDIDATE}" ]]; then
   cp -L "${SDL3_CANDIDATE}" "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib"
   chmod 755 "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib"
+  install_name_tool -id "@rpath/libSDL3.dylib" "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib"
   echo "已内嵌 libSDL3.dylib：${SDL3_CANDIDATE}"
 else
   echo "警告：未找到 libSDL3.dylib；请执行 brew install sdl3 后重新打包，否则运行时将回退搜索系统库路径。" >&2
 fi
 
-echo "================ [4/4] 代码签名（保持 TCC 权限稳定） ================"
-SIGN_ID="${DESK_MOUSE_SIGN_IDENTITY:--}"
-if [[ "${SIGN_ID}" == "-" ]]; then
-  echo "提示：未设置 DESK_MOUSE_SIGN_IDENTITY，暂用 ad-hoc 签名；建议在钥匙串创建固定本地代码签名证书并设置该环境变量，以免每次重编译后辅助功能/输入监控权限失效。"
+echo "================ [4/4] 代码签名（固定本机证书，保持 TCC 权限稳定） ================"
+SIGN_ID="${DESK_MOUSE_SIGN_IDENTITY:-}"
+SIGN_KEYCHAIN=""
+ORIG_KEYCHAINS=()
+
+restore_keychains() {
+  if [[ ${#ORIG_KEYCHAINS[@]} -gt 0 ]]; then
+    security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" >/dev/null 2>&1 || true
+  fi
+}
+
+if [[ -z "${SIGN_ID}" ]]; then
+  eval "$("${SCRIPT_DIR}/ensure-mac-signing.sh")"
+  SIGN_ID="${DESK_MOUSE_SIGN_SHA1}"
+  SIGN_KEYCHAIN="${DESK_MOUSE_SIGN_KEYCHAIN}"
+  echo "使用本机固定签名证书：${DESK_MOUSE_SIGN_CN} (${SIGN_ID})"
+  echo "签名目录（不入 Git）：$(dirname "${SIGN_KEYCHAIN}")"
+
+  while IFS= read -r kc; do
+    [[ -n "${kc}" ]] && ORIG_KEYCHAINS+=("${kc}")
+  done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//')
+  trap restore_keychains EXIT
+  security list-keychains -d user -s "${SIGN_KEYCHAIN}" "${ORIG_KEYCHAINS[@]}"
+elif [[ "${SIGN_ID}" == "-" ]]; then
+  echo "提示：显式使用 ad-hoc 签名（-），每次重编译后辅助功能/输入监控等 TCC 权限将失效。"
+else
+  echo "使用外部指定签名身份：${SIGN_ID}"
 fi
+
+CODESIGN_BASE=(codesign --force --sign "${SIGN_ID}")
+if [[ -n "${SIGN_KEYCHAIN}" ]]; then
+  CODESIGN_BASE+=(--keychain "${SIGN_KEYCHAIN}")
+fi
+
+# 按 Apple 推荐顺序由内向外逐层签名
 if [[ -f "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib" ]]; then
-  codesign --force --sign "${SIGN_ID}" "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib"
+  "${CODESIGN_BASE[@]}" "${APP_BUNDLE}/Contents/Frameworks/libSDL3.dylib"
 fi
-codesign --force --sign "${SIGN_ID}" "${APP_BUNDLE}/Contents/MacOS/desk-daemon"
-codesign --force --deep --sign "${SIGN_ID}" "${APP_BUNDLE}"
+"${CODESIGN_BASE[@]}" --identifier "io.github.wuhao-igno.deskmouse.daemon" "${APP_BUNDLE}/Contents/MacOS/desk-daemon"
+"${CODESIGN_BASE[@]}" "${APP_BUNDLE}"
+
+# 签名完成即刻还原用户钥匙串搜索列表，再用独立状态做完整校验
+restore_keychains
+ORIG_KEYCHAINS=()
+
+echo "校验签名完整性与 Designated Requirement..."
+codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+codesign -d -r - "${APP_BUNDLE}" 2>&1
 
 echo "自检内置 desk-daemon schema..."
 "${APP_BUNDLE}/Contents/MacOS/desk-daemon" --version
