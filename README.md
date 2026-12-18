@@ -11,7 +11,7 @@
 - **DeskMouse.VhfHid**（自研 UMDF 2.x + 收件箱 `Vhf.sys` 复合虚拟 HID 驱动）：暴露免 `TESTSIGNING` 虚拟键盘/鼠标/2D 滚轮设备，并由 `DeskMouse.VhfSetup.exe` 负责驱动安装与探针验收。
 
 > 当前版本 **v2.0.0**（产物 `SteamControllerDesk-2.0.0.msi`）。相对 v1.4.0 完成核心层全面升级：
-> ① **Rust 原生核心重构（`core-rs/` 四 crate 分层）**：把配置、输入状态机、触觉/VHF 协议、Steam 共存状态机与 Steam VDF 同步全部沉淀到纯跨平台 crate（`desk-core`、`desk-steamsync`），Windows 平台适配收口到 `desk-platform-win`，并由统一原生二进制 `desk-daemon.exe` 对外提供守护引擎与全部 18 个 Agent CLI / 参数能力（也为后续 **macOS SwiftUI 薄壳**直接复用同一套 `desk-core` + `desk-steamsync` 做好准备）；
+> ① **Rust 原生核心重构（`core-rs/` 四 crate 分层）**：把配置、输入状态机、触觉/VHF 协议、Steam 共存状态机与 Steam VDF 同步全部沉淀到纯跨平台 crate（`desk-core`、`desk-steamsync`），Windows 平台适配收口到 `desk-platform-win`，并由统一原生二进制 `desk-daemon.exe` 对外提供守护引擎与全部 18 个 Agent CLI / 参数能力（行为契约见 [`docs/rust-core-tdd-spec.md`](docs/rust-core-tdd-spec.md)，后续 **macOS SwiftUI 薄壳**移植调研与实施指南见 [`docs/macos-port-guide.md`](docs/macos-port-guide.md)）；
 > ② **零 FFI WinUI 3 薄原生壳（`DeskMouse.App`）**：彻底移除对 `DeskMouse.Core` / `DeskMouse.SteamSync` 的引用，主程序通过 `DaemonProcessHost`（Windows Job Object `KILL_ON_JOB_CLOSE` + `--control-stdin` 双向 NDJSON 控制协议）与 `DaemonCliClient` 托管 `desk-daemon.exe`，MSI 安装包不再夹带 `DeskMouse.Core.dll`、`DeskMouse.SteamSync.dll` 与旧版 `DeskMouse.Cli.exe`；
 > ③ **Rust + C# 双栈构建与 MSI 2.0.0**：`scripts\build.ps1` 串联 `cargo clippy -D warnings` + `cargo test --workspace`（127 条 Rust 测试）+ Release 编译 + `.NET 8` 编译 + 三套 C# 离线基线测试（3305 条断言），合计 3432 项全通过；`Package.wxs` 升级至 `2.0.0`，`QuietAutostartOn` 改调 `desk-daemon.exe autostart on`。
 >
