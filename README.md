@@ -53,7 +53,7 @@
   `<Steam>\controller_base\templates\controller_triton_desk_mouse_blank.vdf`（27 个 group 全 `disabled`、删除 `inputs/settings/gameactions`、
   清空 `action_layers`、保留 `actions`/`preset`/`group_source_bindings` 骨架、`settings.left_trackpad_mode = right_trackpad_mode = 0`），
   配 `OffOnlyInGame` 使用。找不到真实基线直接报错，绝不用残缺内置骨架。两种模式都不改 Steam 的云同步 autosave（`413080` 目录）。
-- **左扳机组合键层（`leftTriggerHold`，v1.4.0 默认启用）**：模拟量迟滞阈值（进入 `0.65` / 退出 `0.45`）；默认开启并预设 **`LT + B = Backspace`（删除）**、**`LT + A = Space`（空格）**；切层时先抬起旧层全部按住动作并重播种按键集合，按住键切层绝不卡键、绝不误弹回触发；`fallthroughToBase = true` 让未单独配置的按键回落基础绑定（支持 WinUI 主界面「LT 组合键（按住左扳机）」卡片与 CLI `--layer leftTrigger` 编辑）。
+- **左扳机组合键层（`leftTriggerHold`，v1.4.0 默认启用）**：模拟量迟滞阈值（进入 `0.65` / 退出 `0.45`）；默认开启并预设 **`LT + B = Backspace`（删除）**、**`LT + A = Space`（空格）**、**`LT + Y = KeyCombo: LeftAlt+Tab`（切窗口；Windows 为 `Alt+Tab`，macOS 为 `Option+Tab`，按住 LT 可连续点按 Y 选择多个窗口，松开 LT 自动释放修饰键确认）**；切层时先抬起旧层全部按住动作并重播种按键集合，按住键切层绝不卡键、绝不误弹回触发；`fallthroughToBase = true` 让未单独配置的按键回落基础绑定（支持 WinUI 主界面「LT 组合键（按住左扳机）」卡片与 CLI `--layer leftTrigger` 编辑）。
 - **右扳机 8 扇区轮盘（`rightTriggerHold`，Phase A 口子）**：纯逻辑 `RadialMenuStateMachine`（0=正上顺时针 8 扇区、`atan2(x,-y)`、
   wrap `[-180,180)`、角度迟滞 6°、中心死区 0.35 + 迟滞 0.05、`SessionId` 递增、换格触发 `PulseRadialSelectionChanged`）；
   `IRadialMenuHost` / `NullRadialMenuHost` 预留 UI 口子；轮盘打开时优先于左扳机层并 flush 旧层。默认关闭，本阶段没有轮盘 UI。
@@ -77,7 +77,7 @@
 | L1 左肩键 | `LeftShoulder` / `L1` | `MouseButton: Right` | 鼠标右键 |
 | A 下方面键 | `South` / `A` | `Key: Return` | Enter |
 | B 右方按键 | `East` / `B` | `Key: Escape` | Esc |
-| X 左方按键 | `West` / `X` | `Key: RightControl` | 右 Ctrl：直通按下/松开，唤醒豆包等语音输入 |
+| X 左方按键 | `West` / `X` | Windows/Linux：`Key: RightControl`<br>macOS：`Key: RightAlt`（右 Option） | 直通按下/松开，唤醒豆包等语音输入 |
 | Y 上方按键 | `North` / `Y` | `MouseButton: Middle` | 鼠标中键 |
 | 十字键上 | `DPadUp` | `Key: Up` | ↑ |
 | 十字键下 | `DPadDown` | `Key: Down` | ↓ |
@@ -87,6 +87,7 @@
 | View 视图键（双框键） | `View` | `SystemAction: ToggleTouchKeyboard` | 唤起 / 收起 Windows 11 系统触摸键盘 |
 | **LT + B**（按住左扳机 ≥ 0.65） | `leftTriggerHold.bindings["East"]` | `Key: Backspace`（可用别名 `Key: Back`） | 删除键（Backspace，HID `0x2A`） |
 | **LT + A**（按住左扳机 ≥ 0.65） | `leftTriggerHold.bindings["South"]` | `Key: Space` | 空格键（Space，HID `0x2C`） |
+| **LT + Y**（按住左扳机 ≥ 0.65） | `leftTriggerHold.bindings["North"]` | `KeyCombo: LeftAlt+Tab` | 切换窗口（Windows `Alt+Tab` / macOS `Option+Tab`；按住 LT 可连按 Y 选窗，松开 LT 确认） |
 
 | 触控板 | 默认行为 | 相关配置（默认值） |
 |---|---|---|
@@ -293,7 +294,7 @@ $cli = 'C:\Program Files\Steam Controller Desk\desk-daemon.exe'
 | `leftTriggerHold.enabled` | boolean | `true` | 是否启用左扳机（LT）组合键修饰层 |
 
 - `config bind <button> <action> [--layer base|leftTrigger]`：未传 `--layer` 时默认 `base`；传 `--layer leftTrigger` 时写入 `config.LeftTriggerHold.Bindings[canonicalButton]`，设为 `None` 时移除该条目使其回落基础层；`<action>` 合法格式：`MouseButton: Left` / `MouseButton: Right` / `MouseButton: Middle`、
-  `Key: <合法键名>`、`SystemAction: ToggleTouchKeyboard`、`None`。键名大小写不敏感，支持别名（`rctrl` → `RightControl`、`enter` → `Return`、
+  `Key: <合法键名>`、`KeyCombo: <修饰键+主键>`（例如 `KeyCombo: LeftAlt+Tab` / `KeyCombo: Option+Tab`）、`SystemAction: ToggleTouchKeyboard`、`None`。键名大小写不敏感，支持别名（`rctrl` → `RightControl`、`ropt`/`RightOption` → `RightAlt`、`opt`/`Option` → `LeftAlt`、`enter` → `Return`、
   `esc` → `Escape`、`back` → `Backspace`、`del` → `Delete` 等）。
 - 保存时按钮键会规范化为规范名（`R1` → `RightShoulder`），`base` 层同义旧条目被替换（`None` 写为 `"None"`）；`leftTrigger` 层 `None` 移除条目。
 - `config set` / `bind` / `reset` 成功 JSON 都包含 `hotReload: true`、`configPath` 与完整新配置（`config bind` 另含 `layer` 与 `leftTriggerBindingsCount`）。
@@ -593,9 +594,9 @@ pwsh -File .\scripts\deploy-steamdeck.ps1 -SyncSteamTemplate -RestartService
 
 首次部署后，在 Steam Deck 桌面模式打开 **Steam → 设置 → 控制器 → 桌面布局（Desktop Layout）→ 编辑 → 模板**，选择 **「Steam Deck 桌面清零 (DeskMouse 接管)」** 并应用即可。
 
-## macOS 桌面模式适配与一键打包（预开发就绪，待 Mac 真机实测）
+## macOS 桌面模式适配与一键打包
 
-`desk-platform-mac`、`desk-steamsync`（自动识别 `Steam.AppBundle/Steam/Contents/MacOS/controller_base`）、`desk-daemon` macOS 接线与 `ui-mac/` SwiftUI 菜单栏薄壳均已完成开发并通过 `aarch64-apple-darwin` 静态编译校验（`clippy -D warnings` 零警告）。在 Mac 上接手实测的步骤：
+`desk-platform-mac`、`desk-steamsync`（自动识别 `Steam.AppBundle/Steam/Contents/MacOS/controller_base`）、`desk-daemon` macOS 接线与 `ui-mac/` SwiftUI 菜单栏薄壳均已完成开发并通过本机真机构建校验。一键构建与固定本地签名步骤：
 
 ```bash
 # 1. 前置依赖（Xcode Command Line Tools + Rust + SDL3）
@@ -603,10 +604,13 @@ brew install sdl3
 
 # 2. 编译 Rust 核心 + SwiftUI 菜单栏壳并组装 SteamControllerDesk.app
 cd steam-controller-desk-mouse
-# 推荐在钥匙串创建固定本地代码签名证书并传入，避免重编译掉 TCC 权限
-DESK_MOUSE_SIGN_IDENTITY="DeskMouse Local" ./scripts/build-mac.sh
+# 默认自动调用 scripts/ensure-mac-signing.sh，在未入库的 .local-signing/ 目录生成并持久化
+# 10 年期本地固定代码签名证书与专用钥匙串（首次仅需一次用户级信任确认），确保每次重编译
+# Designated Requirement 恒定不变、辅助功能/输入监控等 TCC 权限不失效。
+# 如需改用已有外部钥匙串证书，也可传入 DESK_MOUSE_SIGN_IDENTITY="..."
+./scripts/build-mac.sh
 
-# 3. 启动并按弹窗/设置页引导勾选「辅助功能」与「输入监控」权限
+# 3. 启动并按菜单栏/设置页引导勾选「辅助功能」与「输入监控」权限
 open dist/mac/SteamControllerDesk.app
 ```
 
