@@ -47,6 +47,26 @@ struct LeftTriggerHoldDTO: Codable, Equatable {
     var bindings: [String: String]
 }
 
+struct RadialItem: Codable, Equatable {
+    let id: String
+    let label: String
+    let action: String
+}
+struct InputDevice: Codable, Identifiable {
+    let id: String
+    let name: String
+    let isDefault: Bool
+}
+struct RightTrigger: Codable, Equatable {
+    struct Menu: Codable, Equatable {
+        let items: [RadialItem]
+        let microphoneIds: [String]
+        let rotationOffsetDegrees: Double
+    }
+    let enabled: Bool
+    let radialMenu: Menu
+}
+
 /// `desk-daemon config get --json` 返回的完整配置体。
 struct AppConfigDTO: Codable, Equatable {
     var schemaVersion: Int
@@ -61,6 +81,7 @@ struct AppConfigDTO: Codable, Equatable {
     var trackpadHapticsStrength: String
     var bindings: [String: String]
     var leftTriggerHold: LeftTriggerHoldDTO
+    var rightTriggerHold: RightTrigger
 }
 
 /// `desk-daemon sync-steam` 返回摘要。
@@ -90,7 +111,8 @@ enum DaemonControlEvent {
     case ready(pid: UInt32, version: String)
     case status(RuntimeStatusDTO)
     case log(level: String, message: String)
-    case radial(action: String, sessionId: UInt64, activeIndex: Int)
+    case radial(action: String, sessionId: UInt64, activeIndex: Int, items: [RadialItem])
+    case microphone(Bool, String)
     case unknown(raw: String)
 }
 
@@ -105,6 +127,8 @@ struct RawControlEventEnvelope: Decodable {
     let action: String?
     let sessionId: UInt64?
     let activeIndex: Int?
+    let items: [RadialItem]?
+    let ok: Bool?
 
     func toEvent(raw: String) -> DaemonControlEvent {
         switch event {
@@ -117,11 +141,12 @@ struct RawControlEventEnvelope: Decodable {
             return .unknown(raw: raw)
         case "log":
             return .log(level: level ?? "info", message: message ?? "")
+        case "microphone": return .microphone(ok ?? false, message ?? "")
         case "radial":
             return .radial(
                 action: action ?? "",
                 sessionId: sessionId ?? 0,
-                activeIndex: activeIndex ?? -1
+                activeIndex: activeIndex ?? -1, items: items ?? []
             )
         default:
             return .unknown(raw: raw)

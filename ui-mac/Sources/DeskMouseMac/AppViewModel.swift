@@ -19,6 +19,52 @@ final class AppViewModel: ObservableObject {
     @Published var lastActionNotice: String?
     @Published var logs: [LogEntry] = []
 
+    @Published var presets: [RadialItem] = []
+    @Published var devices: [InputDevice] = []
+    @Published var radialBusy = false
+    private let overlay = RadialOverlay()
+
+    func refreshRadial() {
+        guard !radialBusy else { return }
+        radialBusy = true
+        Task {
+            defer { radialBusy = false }
+            do {
+                config = try await cli.getConfig()
+                presets = try await cli.presets()
+                devices = try await cli.microphones()
+                lastErrorBanner = nil
+            } catch { lastErrorBanner = error.localizedDescription }
+        }
+    }
+
+    func editRadial(_ args: [String]) {
+        guard !radialBusy else { return }
+        radialBusy = true
+        Task {
+            defer { radialBusy = false }
+            do {
+                config = try await cli.editRadial(args)
+                lastErrorBanner = nil
+                host.sendReload()
+            } catch { lastErrorBanner = error.localizedDescription }
+        }
+    }
+
+    func cycleMicrophone() {
+        guard !radialBusy else { return }
+        radialBusy = true
+        Task {
+            defer { radialBusy = false }
+            do {
+                let device = try await cli.cycleMicrophone()
+                overlay.notify(true, device.name)
+                devices = try await cli.microphones()
+                lastErrorBanner = nil
+            } catch { lastErrorBanner = error.localizedDescription }
+        }
+    }
+
     private let host = DaemonProcessHost()
     private let cli = DaemonCliClient()
     private var permissionTimer: Timer?
@@ -184,8 +230,13 @@ final class AppViewModel: ObservableObject {
                     self.runtimeStatus = status
                 case .log(let level, let message):
                     self.appendLog(level: level, message: message)
-                case .radial:
-                    break
+                case .radial(let action, let session, let index, let items):
+                    self.overlay.update(action, session, index, items,
+                        self.config?.rightTriggerHold.radialMenu.rotationOffsetDegrees ?? 0)
+                case .microphone(let ok, let message):
+                    self.overlay.notify(ok, message)
+                    self.appendLog(level: ok ? "info" : "warn", message: message)
+                    self.refreshRadial()
                 case .unknown(let raw):
                     self.appendLog(level: "warn", message: "未识别事件：\(raw)")
                 }
@@ -195,6 +246,7 @@ final class AppViewModel: ObservableObject {
         host.onExit = { [weak self] code in
             Task { @MainActor [weak self] in
                 guard let self, !self.isShuttingDown else { return }
+                self.overlay.dismiss()
                 self.appendLog(level: "warn", message: "desk-daemon 意外退出（退出码 \(code)），2 秒后自动拉起…")
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !self.isShuttingDown else { return }

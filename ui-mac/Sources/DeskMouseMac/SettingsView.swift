@@ -19,6 +19,7 @@ struct SettingsView: View {
                     bannerBox(text: notice, tint: .green)
                 }
                 tuningCard
+                radialCard
                 steamCard
                 logsCard
             }
@@ -28,9 +29,56 @@ struct SettingsView: View {
         .onAppear {
             syncTextFieldsFromConfig()
             vm.refreshPermissions()
+            vm.refreshRadial()
         }
         .onChange(of: vm.config) { _ in
             syncTextFieldsFromConfig()
+        }
+    }
+
+    @ViewBuilder private var radialCard: some View {
+        if let rt = vm.config?.rightTriggerHold {
+            let ids = rt.radialMenu.microphoneIds
+            let choices = ids + vm.devices.map(\.id).filter { !ids.contains($0) }
+            GroupBox("RT 快捷轮盘") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("按住右扳机打开，右摇杆选择，松开执行，回中取消", isOn: Binding(
+                        get: { rt.enabled }, set: { vm.editRadial(["radial", $0 ? "on" : "off"]) }))
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+                        ForEach(0..<8, id: \.self) { i in
+                            let directions = ["上", "右上", "右", "右下", "下", "左下", "左", "左上"]
+                            let item = i < rt.radialMenu.items.count ? rt.radialMenu.items[i] : nil
+                            Menu {
+                                ForEach(vm.presets, id: \.id) { preset in
+                                    Button(preset.label) { vm.editRadial(["radial", "set", String(i), preset.id]) }
+                                }
+                            } label: {
+                                Text(directions[i] + " · " + ((item?.label.isEmpty ?? true) ? "留空" : (item?.label ?? "")))
+                            }
+                        }
+                    }
+                    Divider()
+                    HStack {
+                        Text("按勾选顺序轮换输入，跳过离线设备").font(.caption)
+                        Spacer()
+                        Button("刷新设备") { vm.refreshRadial() }
+                        Button("切换到下一个") { vm.cycleMicrophone() }
+                            .disabled(!vm.devices.contains { ids.contains($0.id) && !$0.isDefault })
+                    }
+                    ForEach(choices, id: \.self) { id in
+                        let device = vm.devices.first { $0.id == id }
+                        let name = device?.name ?? "离线设备  \(id)"
+                        Toggle(name + (device?.isDefault == true ? " · 当前默认" : ""), isOn: Binding(
+                            get: { ids.contains(id) },
+                            set: { on in
+                                let next = on ? ids + [id] : ids.filter { $0 != id }
+                                vm.editRadial(["mic", "select"] + next)
+                            }
+                        )).help(id)
+                    }
+                }
+                .disabled(vm.radialBusy)
+            }
         }
     }
 

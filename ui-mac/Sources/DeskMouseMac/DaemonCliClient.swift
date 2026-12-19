@@ -43,6 +43,30 @@ final class DaemonCliClient {
         return try decode(Wrapper.self, from: data).config
     }
 
+    func editRadial(_ args: [String]) async throws -> AppConfigDTO {
+        struct Response: Decodable { let config: AppConfigDTO }
+        let data = try await runJsonCommand(args + ["--json"])
+        return try decode(Response.self, from: data).config
+    }
+
+    func presets() async throws -> [RadialItem] {
+        struct Response: Decodable { let presets: [RadialItem] }
+        let data = try await runJsonCommand(["radial", "presets", "--json"])
+        return try decode(Response.self, from: data).presets
+    }
+
+    func microphones() async throws -> [InputDevice] {
+        struct Response: Decodable { let devices: [InputDevice] }
+        let data = try await runJsonCommand(["mic", "list", "--json"])
+        return try decode(Response.self, from: data).devices
+    }
+
+    func cycleMicrophone() async throws -> InputDevice {
+        struct Response: Decodable { let device: InputDevice }
+        let data = try await runJsonCommand(["mic", "cycle", "--json"])
+        return try decode(Response.self, from: data).device
+    }
+
     func resetConfig() async throws -> AppConfigDTO {
         let data = try await runJsonCommand(["config", "reset", "--json"])
         struct Wrapper: Decodable { let config: AppConfigDTO }
