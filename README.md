@@ -1,5 +1,21 @@
 # Steam Controller 桌面鼠
 
+用手柄操作桌面、滚动网页和输入文字。Windows 版按 View 呼出半透明软键盘，左板滑动选键、轻按输入，右板保持鼠标功能。按住 RT 可以打开自定义轮盘。
+
+| 平台 | 当前范围 |
+|---|---|
+| Windows x64 | 2026 款 Steam Controller，原生托盘程序、自制键盘、轮盘和可选虚拟 HID 驱动 |
+| macOS | SDL3、Rust 核心和 SwiftUI 菜单栏程序，轮盘与麦克风切换待真机验证 |
+| Steam Deck | 仅支持 SteamOS 桌面模式和内置手柄，当前使用 Steam 软键盘 |
+
+本项目采用 [GNU GPL v3.0（仅此版本）](LICENSE)，详见[许可与第三方组件](NOTICE.md)。这是独立社区项目，与 Valve 无隶属关系。仓库发布源码，构建入口见[Windows](#构建离线测试与-msi-打包)、[Steam Deck](#steam-deck--steamos-桌面模式部署linux-原生核心)和[macOS](#macos-桌面模式适配与一键打包)。
+
+### 本地数据与权限
+
+程序需要读取手柄、发送键鼠事件，并可按配置检测 Steam 运行状态。Windows 桌面程序以管理员身份运行。同步布局前请先使用 `sync-steam --inspect` 检查，执行 `--apply` 会写入 Steam 模板。提交问题前请遮盖诊断信息中的用户名、路径、Steam 账号、设备标识和序列号。
+
+## Windows 版概览
+
 面向 2026 款 Steam Controller（Steam 内部控制器类型 `controller_triton`）的 Windows 桌面输入工具：
 不启动 Steam 时由 SDL3 直接读取手柄并映射为鼠标、键盘与语音唤醒键；启动 Steam 时自动礼让，
 并提供「Steam Controller 桌面鼠标」桌面布局模板的同步能力。
@@ -475,11 +491,11 @@ pwsh -File .\scripts\build.ps1
 
 1. `[1/5]` 调用 `scripts\ensure-sdl3.ps1`，保证 `native\win-x64\SDL3.dll` 存在；
 2. `[2/5]` 在 `core-rs\` 执行 Rust 核心检查与 Release 编译：
-   `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace`（149 条测试）→ `cargo build --release -p desk-daemon`（约 1.37 MB）；
+   `cargo clippy --workspace --all-targets -- -D warnings` → `cargo test --workspace`（153 条测试）→ `cargo build --release -p desk-daemon`（约 1.37 MB）；
 3. `[3/5]` 用 .NET 8 SDK 执行 `dotnet build SteamControllerDesk.sln -c Release -warnaserror -p:Platform=x64 --nologo`，
    `DeskMouse.App` 自动复制新鲜编出的 `desk-daemon.exe` 与 `SDL3.dll`；
 4. `[4/5]` 依次运行三套 C# 离线基线测试（`DeskMouse.Tests`、`DeskMouse.SteamSync.Tests`、`DeskMouse.Cli.Tests`）；
-5. `[5/5]` 输出 Rust（149 条）+ C#（3226 条断言）= 合计 3375 项双栈联合校验汇总；任一步失败立即非 0 退出。
+5. `[5/5]` 输出 Rust（153 条）+ C#（3242 条断言）= 合计 3395 项双栈联合校验汇总；任一步失败立即非 0 退出。
 
 ### 驱动编译、安装与探针验证（UMDF2 + VHF）
 
@@ -631,7 +647,7 @@ pwsh -File .\scripts\deploy-steamdeck.ps1 -SyncSteamTemplate -RestartService
 
 ## macOS 桌面模式适配与一键打包
 
-`desk-platform-mac`、`desk-steamsync`（自动识别 `Steam.AppBundle/Steam/Contents/MacOS/controller_base`）、`desk-daemon` macOS 接线与 `ui-mac/` SwiftUI 菜单栏薄壳均已完成开发并通过本机真机构建校验。一键构建与固定本地签名步骤：
+`desk-platform-mac`、`desk-steamsync`（自动识别 `Steam.AppBundle/Steam/Contents/MacOS/controller_base`）、`desk-daemon` macOS 接线与 `ui-mac/` SwiftUI 菜单栏薄壳已有实现，本轮浮动键盘仍仅在 Windows 版可用。一键构建与固定本地签名步骤：
 
 ```bash
 # 1. 前置依赖（Xcode Command Line Tools + Rust + SDL3）
@@ -640,8 +656,7 @@ brew install sdl3
 # 2. 编译 Rust 核心 + SwiftUI 菜单栏壳并组装 SteamControllerDesk.app
 cd steam-controller-desk-mouse
 # 默认自动调用 scripts/ensure-mac-signing.sh，在未入库的 .local-signing/ 目录生成并持久化
-# 10 年期本地固定代码签名证书与专用钥匙串（首次仅需一次用户级信任确认），确保每次重编译
-# Designated Requirement 恒定不变、辅助功能/输入监控等 TCC 权限不失效。
+# 10 年期本地固定代码签名证书与专用钥匙串（首次仅需一次用户级信任确认），用于保持签名身份稳定。升级后请复核辅助功能和输入监控权限。
 # 如需改用已有外部钥匙串证书，也可传入 DESK_MOUSE_SIGN_IDENTITY="..."
 ./scripts/build-mac.sh
 

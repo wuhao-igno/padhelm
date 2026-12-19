@@ -1,0 +1,8 @@
+* text=auto
+*.sh text eol=lf
+*.swift text eol=lf
+*.rs text eol=lf
+*.inf binary
+*.ico binary
+*.png binary
+LICENSE text eol=lf
