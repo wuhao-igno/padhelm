@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "desk-core"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "desk-daemon"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "desk-core",
  "desk-platform-linux",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "desk-platform-linux"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "desk-core",
  "desk-steamsync",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "desk-platform-mac"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "desk-core",
  "desk-steamsync",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "desk-platform-win"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "desk-core",
  "desk-steamsync",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "desk-steamsync"
-version = "2.0.0"
+version = "2.4.1"
 dependencies = [
  "serde",
  "serde_json",

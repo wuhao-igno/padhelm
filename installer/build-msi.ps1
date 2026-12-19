@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    发布 Steam Controller 桌面鼠 v2.0.0 并生成 WiX 5 MSI 安装包。
+    发布 Steam Controller 桌面鼠 v2.4.1 并生成 WiX 5 MSI 安装包。
 
 .DESCRIPTION
     依次执行：
@@ -13,10 +13,10 @@
          确保 core-rs\target\release\desk-daemon.exe 已复制到 publish\desk-daemon.exe
          （不再将旧版 DeskMouse.Cli 合并进 publish\）；
       4. 校验 publish\ 必备文件与无旧核残留（不存在 DeskMouse.Core.dll / DeskMouse.SteamSync.dll /
-         DeskMouse.Cli.exe），并运行 publish\desk-daemon.exe schema --json 自检（v2.0.0）；
+         DeskMouse.Cli.exe），并运行 publish\desk-daemon.exe schema --json 自检（v2.4.1）；
       5. 准备 WiX 5.0.2（installer\.tools\wix.exe）
          与 WixToolset.Util.wixext 扩展（WixQuietExec 静默执行自定义动作所需）；
-      6. 构建 installer\out\SteamControllerDesk-2.0.0.msi，并打印路径与大小。
+      6. 构建 installer\out\SteamControllerDesk-2.4.1.msi，并打印路径与大小。
 
     本脚本只构建安装包，不会安装 MSI，也不会写真实的 Steam 目录或计划任务。
 #>
@@ -49,7 +49,7 @@ $outDir = Join-Path $PSScriptRoot 'out'
 $appProject = Join-Path $root 'src\DeskMouse.App\DeskMouse.App.csproj'
 $daemonReleaseExe = Join-Path $coreRsDir 'target\release\desk-daemon.exe'
 $wix = Join-Path $toolsDir 'wix.exe'
-$msi = Join-Path $outDir 'SteamControllerDesk-2.0.0.msi'
+$msi = Join-Path $outDir 'SteamControllerDesk-2.4.1.msi'
 
 if ([string]::IsNullOrWhiteSpace($DotnetPath) -or -not (Test-Path -LiteralPath $DotnetPath)) {
     $dotnetCommand = Get-Command dotnet.exe -ErrorAction SilentlyContinue
@@ -92,7 +92,7 @@ $requiredPublishFiles = @(
     'desk-daemon.exe'
 )
 
-# 严禁在 v2.0.0 发布包中出现的旧版 .NET 核心与旧 CLI 残留。
+# 严禁在 v2.4.1 发布包中出现的旧版 .NET 核心与旧 CLI 残留。
 $forbiddenLegacyFiles = @(
     'DeskMouse.Core.dll',
     'DeskMouse.SteamSync.dll',
@@ -174,7 +174,7 @@ foreach ($file in $requiredPublishFiles) {
 
 foreach ($legacyFile in $forbiddenLegacyFiles) {
     if (Test-Path -LiteralPath (Join-Path $publishDir $legacyFile)) {
-        throw "发布目录存在禁用的旧核/旧 CLI 残留文件：$legacyFile（v2.0.0 必须保持薄壳零旧核）。"
+        throw "发布目录存在禁用的旧核/旧 CLI 残留文件：$legacyFile（v2.4.1 必须保持薄壳零旧核）。"
     }
 }
 Write-Host ("发布清单校验通过：{0}" -f ($requiredPublishFiles -join '、'))
@@ -200,7 +200,7 @@ catch {
     throw "desk-daemon.exe schema --json 的输出不是合法 JSON：$($_.Exception.Message)"
 }
 
-if ($schema.tool -ne 'desk-daemon' -or $schema.version -ne '2.0.0') {
+if ($schema.tool -ne 'desk-daemon' -or $schema.version -ne '2.4.1') {
     throw "desk-daemon.exe schema --json 返回了非预期内容（tool=$($schema.tool)，version=$($schema.version)）。"
 }
 
@@ -254,14 +254,11 @@ if (Test-Path -LiteralPath $msi) {
     Remove-Item -LiteralPath $msi -Force
 }
 
-# 受限环境（例如 DSH 沙箱）可能拒绝在系统 %TEMP% 下创建 WiX 的随机临时子目录，
-# 报错“Access to the path ... wix-ir is denied”。把 WiX 的 TEMP 与中间目录固定到
-# installer\out\wix-temp（out 已被 .gitignore 忽略）即可稳定构建，不改变 MSI 内容。
-$wixTempRoot = Join-Path $outDir 'wix-temp'
-if (Test-Path -LiteralPath $wixTempRoot) {
-    Remove-Item -LiteralPath $wixTempRoot -Recurse -Force
-}
-New-Item -ItemType Directory -Path $wixTempRoot -Force | Out-Null
+# WiX Util 在本机系统 TEMP 解包 wix-ir 会被拒绝。沿用安装输出盘暂存，
+# 每次构建独占一个目录，避免清理其他构建的文件。
+$tempBase = (Get-Item -LiteralPath $outDir).FullName
+$tempName = 'desk-wix-' + [guid]::NewGuid().ToString('N')
+$wixTempRoot = (New-Item -ItemType Directory -Path (Join-Path $tempBase $tempName)).FullName
 $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 
@@ -276,6 +273,10 @@ finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
     Pop-Location
+    $work = Get-Item -LiteralPath $wixTempRoot
+    if ($work.FullName -eq (Join-Path $tempBase $tempName) -and -not ($work.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $work.FullName -Recurse -Force
+    }
 }
 
 if ($wixExit -ne 0) {

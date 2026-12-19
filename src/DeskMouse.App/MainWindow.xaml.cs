@@ -1587,7 +1587,7 @@ public sealed partial class MainWindow : Window
 
             _ = _daemonHost.EnableKeyboardAsync();
             DaemonPidText.Text = pid > 0
-                ? $"守护核心 PID {pid} · v{(string.IsNullOrWhiteSpace(version) ? "2.0.0" : version)}"
+                ? $"守护核心 PID {pid} · v{(string.IsNullOrWhiteSpace(version) ? "2.4.1" : version)}"
                 : "守护核心已就绪";
             AppendLog($"原生守护核心已就绪（PID {pid}，v{version}）。");
         });
@@ -2509,7 +2509,7 @@ public sealed partial class MainWindow : Window
     private static string GetAppVersion()
     {
         var version = typeof(MainWindow).Assembly.GetName().Version;
-        return version is null ? "2.0.0" : version.Major + "." + version.Minor + "." + version.Build;
+        return version is null ? "2.4.1" : version.Major + "." + version.Minor + "." + version.Build;
     }
 
     private static bool CheckIsAdministrator()

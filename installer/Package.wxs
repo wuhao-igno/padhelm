@@ -2,9 +2,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!--
-    Steam Controller 桌面鼠 v2.0.0 的 MSI 定义（WiX 5，v4/v5 schema）。
+    Steam Controller 桌面鼠 v2.4.1 的 MSI 定义（WiX 5，v4/v5 schema）。
 
-    v2.0.0 架构说明：
+    v2.4.1 架构说明：
       DeskMouse.exe 为零 FFI WinUI 3 薄原生壳，由原生 Rust 核心 desk-daemon.exe 统一承担
       125Hz 守护引擎与 Agent CLI 职责（已移除旧版 DeskMouse.Cli.exe / DeskMouse.Core.dll /
       DeskMouse.SteamSync.dll）。
@@ -26,7 +26,7 @@
   <Package
       Name="Steam Controller 桌面鼠"
       Manufacturer="wuhao-igno"
-      Version="2.0.0"
+      Version="2.4.1"
       Language="2052"
       Codepage="936"
       UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"
