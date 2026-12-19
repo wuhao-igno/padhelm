@@ -235,6 +235,14 @@ impl TouchpadState {
         pressure: 0.0,
     };
 
+    /// 两块板共用轻按和回弹阈值。实体按压与压力合并为同一次按键。
+    pub fn light_pressed(self, physical: bool, was_pressed: bool) -> bool {
+        const PRESS: f64 = 0.08;
+        const RELEASE: f64 = 0.035;
+        physical || (self.down && self.pressure.is_finite()
+            && self.pressure >= if was_pressed { RELEASE } else { PRESS })
+    }
+
     /// 构造一个触摸采样点。
     pub const fn new(down: bool, x: f64, y: f64, pressure: f64) -> Self {
         Self {

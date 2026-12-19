@@ -385,6 +385,8 @@ pub struct Sdl3ControllerBackend {
     next_init_attempt_at: Option<Instant>,
     next_enumerate_at: Option<Instant>,
     touchpad_count: usize,
+    // 只有 Triton 提供用于轻按的连续压力。旧款仍使用实体按压位。
+    right_press: Option<bool>,
     device_name: String,
     last_error: Option<String>,
     lizard_restore_attempts: u32,
@@ -406,6 +408,7 @@ impl Sdl3ControllerBackend {
             next_init_attempt_at: None,
             next_enumerate_at: None,
             touchpad_count: 0,
+            right_press: None,
             device_name: String::new(),
             last_error: None,
             lizard_restore_attempts: 0,
@@ -532,6 +535,7 @@ impl Sdl3ControllerBackend {
             let tp_count = unsafe { (lib.sdl_get_num_gamepad_touchpads)(pad) };
             self.touchpad_count = if tp_count > 0 { tp_count as usize } else { 0 };
             self.device_name = pad_name;
+            self.right_press = matches!(product, 0x1302..=0x1305).then_some(false);
 
             #[cfg(windows)]
             let path = lib.sdl_get_gamepad_path.and_then(|f| unsafe {
@@ -569,11 +573,18 @@ impl Sdl3ControllerBackend {
         mask
     }
 
-    fn map_buttons(raw_mask: u32) -> ControllerButton {
+    fn map_buttons(&mut self, raw_mask: u32, right: TouchpadState) -> ControllerButton {
         let mut buttons = ControllerButton::NONE;
         for &(sdl_btn, btn) in BUTTON_MAP {
             if (raw_mask & (1u32 << sdl_btn)) != 0 {
                 buttons |= btn;
+            }
+        }
+        if let Some(held) = &mut self.right_press {
+            let click = ControllerButton::RIGHT_TRACKPAD_CLICK;
+            *held = right.light_pressed(buttons.contains(click), *held);
+            if *held {
+                buttons |= click;
             }
         }
         buttons
@@ -674,6 +685,7 @@ impl Sdl3ControllerBackend {
         self.gamepad_path = None;
         self.device_name.clear();
         self.touchpad_count = 0;
+        self.right_press = None;
     }
 }
 
@@ -732,9 +744,9 @@ impl IControllerBackend for Sdl3ControllerBackend {
         }
 
         let raw_mask = self.read_raw_sdl_button_mask(&lib);
-        let buttons = Self::map_buttons(raw_mask);
         let left = self.read_touchpad(&lib, 0);
         let right = self.read_touchpad(&lib, 1);
+        let buttons = self.map_buttons(raw_mask, right);
 
         let left_trigger = normalize_trigger(unsafe {
             (lib.sdl_get_gamepad_axis)(self.gamepad, SDL_AXIS_LEFT_TRIGGER)
@@ -886,5 +898,29 @@ pub fn probe_controllers_with_backend<B: IControllerBackend>(
         left_touchpad_max_pressure: left_max_pressure,
         right_touchpad_max_pressure: right_max_pressure,
         last_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_pressure_and_hardware_share_one_press() {
+        let mut backend = Sdl3ControllerBackend::new(None);
+        let pad = |p| TouchpadState::new(true, 0.5, 0.5, p);
+        let click = ControllerButton::RIGHT_TRACKPAD_CLICK;
+        assert!(!backend.map_buttons(0, pad(1.0)).contains(click));
+        backend.right_press = Some(false);
+        for (raw, pressure, expected) in [
+            (0, 0.079, false), (0, 0.08, true), (1 << 21, 0.4, true),
+            (0, 0.035, true), (0, 0.034, false), (1 << 21, 0.0, true),
+            (0, f64::NAN, false), (0, 0.08, true),
+        ] {
+            assert_eq!(backend.map_buttons(raw, pad(pressure)).contains(click), expected);
+        }
+        assert!(!backend.map_buttons(0, TouchpadState::UP).contains(click));
+        backend.close_gamepad_only();
+        assert!(!backend.map_buttons(0, pad(0.1)).contains(click));
     }
 }
