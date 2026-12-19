@@ -148,6 +148,7 @@ public sealed partial class MainWindow : Window
         _daemonHost.ReadyReceived += OnDaemonReadyReceived;
         _daemonHost.StatusReceived += OnDaemonStatusReceived;
         _daemonHost.RadialEventReceived += OnDaemonRadialEventReceived;
+        _daemonHost.MicrophoneReceived += OnMicrophoneReceived;
         _daemonHost.LogReceived += OnDaemonLogReceived;
         _daemonHost.ProcessExited += OnDaemonProcessExited;
 
@@ -278,6 +279,7 @@ public sealed partial class MainWindow : Window
                 _uiConfig = loaded;
                 _configSignature = TryGetConfigSignature();
                 ApplyConfigToUi(_uiConfig);
+                _ = LoadRadialChoicesAsync();
                 AppendLog("配置已通过 CLI 加载：" + _uiConfig.CountEffectiveBindings() + " 个有效绑定；" + _configPath);
             }
             finally
@@ -564,6 +566,9 @@ public sealed partial class MainWindow : Window
         }
 
         _coreCleanedUp = true;
+        _overlay?.Close();
+        _overlay = null;
+        _daemonHost.MicrophoneReceived -= OnMicrophoneReceived;
         StopTimers();
 
         try
@@ -849,6 +854,7 @@ public sealed partial class MainWindow : Window
                 PopulateBindingCombo(slot, GetBindingFromMap(config.Bindings, slot.CanonicalButton));
             }
 
+            RenderRadial(config.RightTriggerHold);
             var leftLayer = config.LeftTriggerHold ?? new DaemonTriggerHoldLayerConfig();
             LeftTriggerHoldSwitch.IsOn = leftLayer.Enabled;
             foreach (var slot in _leftLayerSlots)
@@ -1588,7 +1594,16 @@ public sealed partial class MainWindow : Window
 
     private void OnDaemonRadialEventReceived(DaemonRadialEvent radialEvent)
     {
-        // 保留轮盘事件订阅通道，避免在 30 行运行日志中刷屏。
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_exiting) return;
+            try
+            {
+                (_overlay ??= new RadialOverlay()).Update(radialEvent,
+                    _uiConfig.RightTriggerHold.RadialMenu.RotationOffsetDegrees);
+            }
+            catch (Exception ex) { AppendLog("轮盘显示失败：" + ex.Message); }
+        });
     }
 
     private void OnDaemonLogReceived(string level, string message)
@@ -1619,6 +1634,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            _overlay?.Dismiss();
             DaemonPidText.Text = $"守护核心已退出（代码 {exitCode}）";
         });
     }

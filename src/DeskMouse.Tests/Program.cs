@@ -48,6 +48,7 @@ internal static class Program
             Run("LeftPadClickGate：误按门控与 75ms 防抖", TestLeftPadClickGatePure);
             Run("双触摸板按压：默认映射、门控、CLICK_STRONG 触觉与滚轮暂停", TestTrackpadClickIntegration);
             Run("左扳机修饰层：阈值迟滞与切层防卡键", TestLeftTriggerHoldLayer);
+            Run("透明悬浮轮盘与方向映射", TestRadialArtwork);
             Run("RadialMenuStateMachine：8 扇区/迟滞/SessionId/取消", TestRadialMenuStateMachine);
             Run("RadialMenu 与 LeftTriggerHold 的优先级及主机口子", TestRadialMenuIntegration);
             Run("SDL 白名单、模拟量归一化与 Lizard Mode 恢复安全策略", TestControllerIdentityAndLizardFrames);
@@ -211,6 +212,37 @@ internal static class Program
     // ------------------------------------------------------------------
     // 1. 默认配置
     // ------------------------------------------------------------------
+
+    private static void TestRadialArtwork()
+    {
+        var items = new List<DeskMouse.App.DaemonBridge.DaemonRadialMenuItem>
+        {
+            new() { Id = "mic", Action = "SystemAction: CycleMicrophone", Label = "切换麦克风" },
+            new(),
+            new() { Id = "screenshot", Action = "KeyCombo: LeftControl+LeftAlt+A", Label = "截图" }
+        };
+        const int center = DeskMouse.App.RadialArtwork.Size / 2;
+        using var bitmap = new System.Drawing.Bitmap(center * 2, center * 2);
+        System.Drawing.Color At(int x, int y) => bitmap.GetPixel(center + x, center + y);
+        void Draw(int active, double rotation = 0)
+        {
+            using var g = System.Drawing.Graphics.FromImage(bitmap);
+            g.Clear(System.Drawing.Color.Transparent);
+            DeskMouse.App.RadialArtwork.Wheel(g, items, active, rotation, false);
+        }
+        Draw(2);
+        Assert(At(-179, -179).A == 0 && At(179, 179).A == 0, "窗口边角应透明");
+        Assert(At(-111, 0).A == 0 && At(0, 111).A == 0, "空位不绘制按钮");
+        Assert(At(19, -111).R > 235, "上方麦克风按钮应为白色");
+        Assert(At(131, 0).ToArgb() == System.Drawing.Color.FromArgb(105, 69, 231).ToArgb(), "右侧截图高亮为紫色");
+        Draw(1);
+        Assert(At(131, 0).R > 235 && At(19, -111).R > 235, "选中空位不高亮任何按钮");
+        Draw(0, 90);
+        Assert(At(0, -111).A == 0 && At(131, 0).R == 105 && At(19, 111).R > 235, "旋转后图标与方向一起移动");
+        items.Clear();
+        Draw(-1);
+        Assert(At(0, -111).A == 0 && At(-40, 18).A >= 240, "空列表保留中心取消提示");
+    }
 
     private static void TestDefaults()
     {

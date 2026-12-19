@@ -18,6 +18,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <!-- 标题 -->
@@ -480,8 +481,44 @@
                 </StackPanel>
             </Border>
 
-            <!-- LT 组合键（按住左扳机） -->
             <Border Grid.Row="5" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    CornerRadius="10" Padding="18">
+                <StackPanel x:Name="RadialCard" Spacing="12">
+                    <Grid>
+                        <TextBlock Text="RT 快捷轮盘" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
+                        <ToggleSwitch x:Name="RadialSwitch" HorizontalAlignment="Right"
+                                      OnContent="已启用" OffContent="已关闭" Toggled="RadialSwitch_Toggled"/>
+                    </Grid>
+                    <TextBlock Text="按住右扳机，用右摇杆选方向，松开扳机执行。摇杆回中或选到空位即可取消。"
+                               Opacity="0.72" TextWrapping="Wrap"/>
+                    <Grid x:Name="RadialSlots" ColumnSpacing="10" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Content="预览轮盘" Click="PreviewRadial_Click"/>
+                    </Grid>
+                    <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}"/>
+                    <Grid>
+                        <TextBlock Text="麦克风轮换" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+                            <Button Content="刷新设备" Click="RefreshMicrophones_Click"/>
+                            <Button x:Name="CycleButton" Content="切换到下一个" Click="CycleMicrophone_Click"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="按勾选顺序轮换系统默认输入和通信输入，离线设备会跳过。取消勾选再选中可移到末尾。"
+                               Opacity="0.72" TextWrapping="Wrap"/>
+                    <StackPanel x:Name="MicrophoneChoices" Spacing="2"/>
+                    <TextBlock x:Name="RadialNotice" TextWrapping="Wrap" Opacity="0.8"/>
+                </StackPanel>
+            </Border>
+
+            <!-- LT 组合键（按住左扳机） -->
+            <Border Grid.Row="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="12" Padding="18">
                 <StackPanel Spacing="12">
@@ -609,7 +646,7 @@
             </Border>
 
             <!-- Steam 模板同步与 Agent 接入 -->
-            <Border Grid.Row="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            <Border Grid.Row="7" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="12" Padding="18">
                 <StackPanel Spacing="12">
@@ -691,7 +728,7 @@
             </Border>
 
             <!-- 底部运行日志 -->
-            <Border Grid.Row="7" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            <Border Grid.Row="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="12" Padding="18">
                 <Grid RowSpacing="8">

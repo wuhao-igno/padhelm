@@ -56,6 +56,23 @@ public sealed class DaemonCliClient
             cancellationToken);
     }
 
+    public Task<MicrophoneList> ListMicrophonesAsync() =>
+        RunJsonAsync<MicrophoneList>(new[] { "mic", "list", "--json" }, DefaultTimeout, default);
+
+    public Task<MicrophoneResult> CycleMicrophoneAsync() =>
+        RunJsonAsync<MicrophoneResult>(new[] { "mic", "cycle", "--json" }, DefaultTimeout, default);
+
+    public Task<RadialPresets> GetRadialPresetsAsync() =>
+        RunJsonAsync<RadialPresets>(new[] { "radial", "presets", "--json" }, DefaultTimeout, default);
+
+    public async Task<DaemonAppConfig> EditRadialAsync(string[] args)
+    {
+        var resp = await RunJsonAsync<DaemonConfigMutationResponse>(
+            args.Append("--json").ToArray(), DefaultTimeout, default).ConfigureAwait(false);
+        await NotifyDaemonReloadSafeAsync().ConfigureAwait(false);
+        return resp.Config ?? throw new DaemonCliException("未返回轮盘配置");
+    }
+
     /// <summary>设置单个配置字段并触发 daemon 热重载（<c>config set &lt;key&gt; &lt;value&gt; --json</c>）。</summary>
     public async Task<DaemonConfigMutationResponse> SetConfigAsync(
         string key,

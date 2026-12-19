@@ -151,6 +151,11 @@ public sealed class DaemonRuntimeStatus
     public string? LastMessage { get; set; }
 }
 
+public sealed record Microphone(string Id, string Name, bool IsDefault);
+public sealed record MicrophoneList(List<Microphone> Devices);
+public sealed record MicrophoneResult(Microphone Device);
+public sealed record RadialPresets(List<DaemonRadialMenuItem> Presets);
+
 /// <summary>轮盘条目 DTO（与 Rust `RadialMenuItem` 对齐）。</summary>
 public sealed class DaemonRadialMenuItem
 {
@@ -181,6 +186,7 @@ public sealed class DaemonTriggerHoldLayerConfig
 /// <summary>右扳机轮盘配置 DTO。</summary>
 public sealed class DaemonRadialMenuOptions
 {
+    public List<string> MicrophoneIds { get; set; } = new();
     public double InnerDeadzone { get; set; } = 0.35;
     public double DeadzoneHysteresis { get; set; } = 0.05;
     public double AngularHysteresisDegrees { get; set; } = 6.0;
