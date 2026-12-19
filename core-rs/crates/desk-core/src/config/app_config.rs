@@ -65,7 +65,7 @@ impl Default for TriggerHoldLayerConfig {
     }
 }
 
-/// 轮盘条目（预留给轮盘 UI / 动作绑定）。
+/// 轮盘条目（按列表位置决定方向）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RadialMenuItem {
@@ -80,7 +80,7 @@ pub struct RadialMenuItem {
     pub action: ActionBinding,
 }
 
-/// 8 扇区轮盘的几何参数与预留条目列表（扇区 0 = 正上，顺时针编号）。
+/// 8 扇区轮盘的几何参数与动作列表（扇区 0 = 正上，顺时针编号）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadialMenuOptions {
@@ -96,7 +96,10 @@ pub struct RadialMenuOptions {
     /// 扇区编号的顺时针旋转偏移（度），默认 `0.0`。
     #[serde(default)]
     pub rotation_offset_degrees: f64,
-    /// 预留的轮盘条目列表。
+    /// 按用户选择顺序保存稳定的输入设备 ID，允许暂时离线。
+    #[serde(default)]
+    pub microphone_ids: Vec<String>,
+    /// 轮盘条目列表。
     #[serde(default)]
     pub items: Vec<RadialMenuItem>,
 }
@@ -108,6 +111,7 @@ impl Default for RadialMenuOptions {
             deadzone_hysteresis: default_deadzone_hysteresis(),
             angular_hysteresis_degrees: default_angular_hysteresis(),
             rotation_offset_degrees: 0.0,
+            microphone_ids: Vec::new(),
             items: Vec::new(),
         }
     }
@@ -312,6 +316,8 @@ struct RawRadialMenuOptions {
     rotation_offset_degrees: f64,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     items: Option<Option<Vec<RadialMenuItem>>>,
+    #[serde(default)]
+    microphone_ids: Vec<String>,
 }
 
 impl RawAppConfig {
@@ -370,6 +376,7 @@ impl RawAppConfig {
                             deadzone_hysteresis: rm.deadzone_hysteresis,
                             angular_hysteresis_degrees: rm.angular_hysteresis_degrees,
                             rotation_offset_degrees: rm.rotation_offset_degrees,
+                            microphone_ids: rm.microphone_ids,
                             items,
                         }
                     }

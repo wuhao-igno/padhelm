@@ -131,12 +131,16 @@ impl IHapticFeedback for RecordingHaptic {
 
 #[derive(Default)]
 struct RecordingRadialHost {
+    cycles: Mutex<Vec<Vec<String>>>,
     opened: Mutex<Vec<(i32, usize)>>,
     selections: Mutex<Vec<(i32, Option<usize>)>>,
     closes: Mutex<Vec<(i32, Option<usize>)>>,
 }
 
 impl IRadialMenuHost for RecordingRadialHost {
+    fn cycle_microphone(&self, ids: &[String]) {
+        self.cycles.lock().unwrap().push(ids.to_vec());
+    }
     fn open(&self, session_id: i32, item_count: usize) {
         self.opened.lock().unwrap().push((session_id, item_count));
     }
@@ -873,6 +877,94 @@ fn radial_menu_deadzone_hysteresis_0_35_exit_0_30_and_session_id() {
     assert!(rm.update(0.449, 0.0, -1.0, TrackpadHapticStrength::Medium).session_closed);
     assert!(rm.update(0.7, 0.0, -1.0, TrackpadHapticStrength::Medium).session_opened);
     assert_eq!(rm.session_id(), 2);
+}
+
+#[test]
+fn radial_release_commits_once_and_cancels_on_center_empty_disconnect_or_reload() {
+    use desk_core::config::RadialMenuItem;
+    let host = Arc::new(RecordingRadialHost::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.right_trigger_hold.enabled = true;
+    let menu = &mut cfg.right_trigger_hold.radial_menu;
+    menu.microphone_ids = vec!["usb".into(), "wireless".into()];
+    menu.items = vec![
+        RadialMenuItem { action: ActionBinding::SystemAction(SystemActionType::CycleMicrophone), ..Default::default() },
+        RadialMenuItem::default(),
+        RadialMenuItem { action: ActionBinding::try_parse("KeyCombo: LeftControl+C").unwrap(), ..Default::default() },
+    ];
+    let mut mapper = InputMapper::with_dependencies(cfg.clone(), Arc::new(RecordingHaptic::default()),
+        Arc::new(ManualClock::at_2026_epoch()), host.clone());
+    let mut inj = RecordingInjector::default();
+    let up = analog(0.0, 0.9, 0.0, -1.0, ControllerButton::NONE);
+    let release = analog(0.0, 0.0, 0.0, -1.0, ControllerButton::NONE);
+    mapper.process(&up, &mut inj);
+    mapper.process(&analog(0.0, 0.7, 0.0, -1.0, ControllerButton::SOUTH), &mut inj);
+    assert!(inj.key_events.is_empty());
+    assert!(host.cycles.lock().unwrap().is_empty());
+    mapper.process(&release, &mut inj);
+    mapper.process(&release, &mut inj);
+    for (x, y) in [(0.0, 0.0), (0.8, -0.8), (-1.0, 0.0)] {
+        mapper.process(&up, &mut inj);
+        mapper.process(&analog(0.0, 0.0, x, y, ControllerButton::NONE), &mut inj);
+    }
+    mapper.process(&up, &mut inj);
+    mapper.process(&ControllerState::default(), &mut inj);
+    mapper.process(&up, &mut inj);
+    mapper.process(&release, &mut inj);
+    mapper.process(&up, &mut inj);
+    mapper.apply_config(cfg, &mut inj);
+    mapper.process(&up, &mut inj);
+    mapper.process(&release, &mut inj);
+    assert_eq!(*host.cycles.lock().unwrap(), vec![vec!["usb", "wireless"]]);
+    assert_eq!(host.closes.lock().unwrap().iter().map(|e| e.1).collect::<Vec<_>>(),
+        vec![Some(0), None, None, None, None, None]);
+
+    mapper.process(&analog(0.0, 0.8, 1.0, 0.0, ControllerButton::NONE), &mut inj);
+    mapper.process(&analog(0.0, 0.0, 1.0, 0.0, ControllerButton::NONE), &mut inj);
+    assert_eq!(inj.key_events, vec![
+        (VirtualKeyCode::LeftControl, true), (VirtualKeyCode::C, true),
+        (VirtualKeyCode::C, false), (VirtualKeyCode::LeftControl, false),
+    ]);
+    assert!(inj.pressed_keys.is_empty());
+}
+
+#[test]
+fn radial_screenshot_waits_for_overlay_and_releases_all_keys_even_with_lt() {
+    use desk_core::config::{KeyCombo, RadialMenuItem};
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let host = Arc::new(RecordingRadialHost::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.right_trigger_hold.enabled = true;
+    let items = &mut cfg.right_trigger_hold.radial_menu.items;
+    items.resize(3, RadialMenuItem::default());
+    items[2].action = ActionBinding::KeyCombo(KeyCombo::screenshot());
+    let mut mapper = InputMapper::with_dependencies(cfg, Arc::new(RecordingHaptic::default()),
+        clock.clone(), host.clone());
+    let mut inj = RecordingInjector::default();
+    let open = analog(0.9, 0.9, 1.0, 0.0, ControllerButton::NONE);
+    let release = analog(0.9, 0.0, 1.0, 0.0, ControllerButton::NONE);
+    mapper.process(&open, &mut inj);
+    mapper.process(&release, &mut inj);
+    assert_eq!(*host.closes.lock().unwrap(), vec![(1, Some(2))]);
+    clock.advance_ms(99);
+    mapper.process(&release, &mut inj);
+    assert!(inj.key_events.is_empty());
+    clock.advance_ms(1);
+    mapper.process(&release, &mut inj);
+    mapper.process(&release, &mut inj);
+    let second = if cfg!(target_os = "macos") { VirtualKeyCode::LeftWindows } else { VirtualKeyCode::LeftAlt };
+    assert_eq!(inj.key_events, vec![
+        (VirtualKeyCode::LeftControl, true), (second, true), (VirtualKeyCode::A, true),
+        (VirtualKeyCode::A, false), (second, false), (VirtualKeyCode::LeftControl, false),
+    ]);
+    assert!(inj.pressed_keys.is_empty());
+    inj.clear_log();
+    mapper.process(&open, &mut inj);
+    mapper.process(&release, &mut inj);
+    mapper.process(&ControllerState::default(), &mut inj);
+    clock.advance_ms(120);
+    mapper.process(&release, &mut inj);
+    assert!(inj.key_events.is_empty());
 }
 
 #[test]

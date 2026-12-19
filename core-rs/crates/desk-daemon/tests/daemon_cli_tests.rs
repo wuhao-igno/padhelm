@@ -214,6 +214,50 @@ fn cli_schema_reports_desk_daemon_v2_and_control_protocol() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn radial_and_mic_cli_roundtrip_preserves_sparse_slots_and_rejects_invalid_changes() {
+    let env = MockCliEnv::default();
+    let tmp = TempDirGuard::new("radial");
+    let path = tmp.path().join("config.json");
+    let run = |args: &[&str]| {
+        let mut all = vec!["--config", path.to_str().unwrap(), "--json"];
+        all.extend_from_slice(args);
+        run_cli(&env, &all)
+    };
+    for args in [
+        vec!["radial", "on"],
+        vec!["radial", "set", "2", "screenshot"],
+        vec!["radial", "set", "6", "copy"],
+        vec!["radial", "set", "7", "Key: F5", "刷新"],
+        vec!["mic", "select", "usb", "无线 2"],
+        vec!["radial", "set", "6", "none"],
+        vec!["radial", "off"],
+    ] {
+        let (code, _, err) = run(&args);
+        assert_eq!(code, 0, "{err}");
+    }
+    let before = std::fs::read(&path).unwrap();
+    for args in [vec!["radial", "set", "8", "mic"], vec!["mic", "select", "x", "x"],
+                 vec!["radial", "set", "1", "unknown"]] {
+        assert_ne!(run(&args).0, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    let value = parse_json(&run(&["config", "get"]).1);
+    let rt = &value["rightTriggerHold"];
+    assert_eq!(rt["enabled"], false);
+    let menu = &rt["radialMenu"];
+    assert_eq!(menu["microphoneIds"], serde_json::json!(["usb", "无线 2"]));
+    assert_eq!(menu["items"][0]["action"], "SystemAction: CycleMicrophone");
+    assert_eq!(menu["items"][2]["label"], "截图");
+    assert_eq!(menu["items"][2]["action"], if cfg!(target_os = "macos") {
+        "KeyCombo: LeftControl+LeftWindows+A"
+    } else {
+        "KeyCombo: LeftControl+LeftAlt+A"
+    });
+    assert_eq!(menu["items"][6]["action"], "None");
+    assert_eq!(menu["items"][7]["label"], "刷新");
+}
+
+#[test]
 fn cli_config_full_lifecycle_set_all_fields_bind_and_reset() {
     let temp = TempDirGuard::new("cli-config");
     let cfg_path = temp.path().join("config.json");

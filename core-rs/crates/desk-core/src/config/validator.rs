@@ -67,6 +67,13 @@ impl ConfigValidator {
             &mut errors,
         );
         let radial = &config.right_trigger_hold.radial_menu;
+        if radial.items.len() > 8 {
+            errors.push("轮盘最多支持 8 个方向。".to_string());
+        }
+        let mut unique = std::collections::HashSet::new();
+        if radial.microphone_ids.iter().any(|id| id.trim().is_empty() || !unique.insert(id)) {
+            errors.push("麦克风 ID 不能为空或重复。".to_string());
+        }
         if !radial.inner_deadzone.is_finite()
             || radial.inner_deadzone <= 0.0
             || radial.inner_deadzone >= 1.0

@@ -31,6 +31,20 @@ pub struct KeyCombo {
 }
 
 impl KeyCombo {
+    /// 截图工具全局热键。macOS 的 LeftWindows 映射为左 Command。
+    pub const fn screenshot() -> Self {
+        let second = if cfg!(target_os = "macos") {
+            VirtualKeyCode::LeftWindows
+        } else {
+            VirtualKeyCode::LeftAlt
+        };
+        Self {
+            modifiers: [Some(VirtualKeyCode::LeftControl), Some(second), None, None],
+            modifier_len: 2,
+            key: VirtualKeyCode::A,
+        }
+    }
+
     /// 常用跨平台窗口切换组合键：`LeftAlt+Tab`（Windows 下为 `Alt+Tab`，macOS 下为 `Option+Tab`）。
     pub const fn alt_tab() -> Self {
         Self {
@@ -127,6 +141,8 @@ pub enum SystemActionType {
     None = 0,
     /// 安全调起/切换 Windows 11 系统触摸键盘（TabTip）。
     ToggleTouchKeyboard = 1,
+    /// 在选定的系统输入设备间循环。
+    CycleMicrophone = 2,
 }
 
 impl SystemActionType {
@@ -135,6 +151,7 @@ impl SystemActionType {
         match self {
             Self::None => "None",
             Self::ToggleTouchKeyboard => "ToggleTouchKeyboard",
+            Self::CycleMicrophone => "CycleMicrophone",
         }
     }
 
@@ -143,6 +160,8 @@ impl SystemActionType {
         let trimmed = text.trim();
         if trimmed.eq_ignore_ascii_case("ToggleTouchKeyboard") {
             Some(Self::ToggleTouchKeyboard)
+        } else if trimmed.eq_ignore_ascii_case("CycleMicrophone") {
+            Some(Self::CycleMicrophone)
         } else {
             None
         }

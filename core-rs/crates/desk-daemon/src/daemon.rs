@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use desk_core::clock::{format_utc_iso8601, Clock, SystemClock};
 use desk_core::coexistence::SteamWatcher;
 use desk_core::config::{ConfigStore, SteamCoexistenceMode};
-use desk_core::input::radial::{IRadialMenuHost, NullRadialMenuHost};
+use desk_core::input::radial::IRadialMenuHost;
 use desk_core::runtime::{DeskMouseEngine, DeskMouseEngineOptions, RuntimeStatusStore};
 
 #[cfg(windows)]
@@ -221,7 +221,9 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
 
     let radial_host_trait: Arc<dyn IRadialMenuHost> = match radial_host_ndjson {
         Some(ref host) => host.clone(),
-        None => Arc::new(NullRadialMenuHost),
+        None => Arc::new(NdjsonRadialMenuHost::new(
+            Arc::new(NdjsonEventSink::new(io::sink())), Vec::new(),
+        )),
     };
 
     let engine_options = DeskMouseEngineOptions {
@@ -264,9 +266,6 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
     }
 
     engine.start()?;
-    if let Some(ref host) = radial_host_ndjson {
-        host.set_items(engine.current_config().right_trigger_hold.radial_menu.items.clone());
-    }
 
     let mut config_watcher = ConfigFileWatcher::new(
         &options.config_path,
@@ -299,16 +298,6 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
                         ControlCommand::Reload => {
                             engine.reload_config();
                             config_watcher.refresh_baseline();
-                            if let Some(ref host) = radial_host_ndjson {
-                                host.set_items(
-                                    engine
-                                        .current_config()
-                                        .right_trigger_hold
-                                        .radial_menu
-                                        .items
-                                        .clone(),
-                                );
-                            }
                         }
                         ControlCommand::Yield { active } => engine.set_manual_yield(active),
                         ControlCommand::Shutdown => {
@@ -335,21 +324,14 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         }
 
         let now = Instant::now();
-        let mut reload_triggered = false;
         if config_watcher.poll_should_reload(now) {
             engine.reload_config();
-            reload_triggered = true;
             if let Some(ref s) = sink {
                 s.log(LogLevel::Info, "检测到 config.json 变更，已触发防抖热重载。");
             }
         }
 
         engine.tick();
-        if reload_triggered {
-            if let Some(ref host) = radial_host_ndjson {
-                host.set_items(engine.current_config().right_trigger_hold.radial_menu.items.clone());
-            }
-        }
 
         // 确保至少每 500ms 原子写一次 runtime-status.json
         let heartbeat_due = last_status_write_at

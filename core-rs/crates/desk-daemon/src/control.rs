@@ -69,6 +69,8 @@ pub enum ControlEvent {
         active_index: i32,
         items: Vec<RadialMenuItem>,
     },
+    /// 后台切换结果，供桌面浮层短暂显示。
+    Microphone { ok: bool, message: String },
     /// 诊断日志事件。
     Log { level: LogLevel, message: String },
 }
@@ -132,15 +134,25 @@ impl<W: Write + Send> NdjsonEventSink<W> {
 pub struct NdjsonRadialMenuHost<W: Write + Send + 'static> {
     sink: Arc<NdjsonEventSink<W>>,
     items: Arc<Mutex<Vec<RadialMenuItem>>>,
+    microphone: mpsc::SyncSender<Vec<String>>,
 }
 
 impl<W: Write + Send + 'static> NdjsonRadialMenuHost<W> {
     /// 创建轮盘事件桥接宿主。
     pub fn new(sink: Arc<NdjsonEventSink<W>>, items: Vec<RadialMenuItem>) -> Self {
-        Self {
-            sink,
-            items: Arc::new(Mutex::new(items)),
-        }
+        let (microphone, requests) = mpsc::sync_channel::<Vec<String>>(4);
+        let output = Arc::downgrade(&sink);
+        thread::spawn(move || {
+            for ids in requests {
+                let result = crate::audio::cycle(&ids);
+                let Some(output) = output.upgrade() else { break };
+                output.emit(&ControlEvent::Microphone {
+                    ok: result.is_ok(),
+                    message: result.map(|d| d.name).unwrap_or_else(|err| err),
+                });
+            }
+        });
+        Self { sink, items: Arc::new(Mutex::new(items)), microphone }
     }
 
     /// 热重载后更新轮盘条目列表。
@@ -159,6 +171,19 @@ impl<W: Write + Send + 'static> NdjsonRadialMenuHost<W> {
 }
 
 impl<W: Write + Send + 'static> IRadialMenuHost for NdjsonRadialMenuHost<W> {
+    fn cycle_microphone(&self, ids: &[String]) {
+        if self.microphone.try_send(ids.to_vec()).is_err() {
+            self.sink.emit(&ControlEvent::Microphone {
+                ok: false, message: "系统音频繁忙，请稍后重试".into(),
+            });
+        }
+    }
+
+    fn open_menu(&self, session_id: i32, options: &desk_core::config::RadialMenuOptions) {
+        self.set_items(options.items.clone());
+        self.open(session_id, options.items.len());
+    }
+
     fn open(&self, session_id: i32, _item_count: usize) {
         self.sink.emit(&ControlEvent::Radial {
             action: RadialEventAction::Open,

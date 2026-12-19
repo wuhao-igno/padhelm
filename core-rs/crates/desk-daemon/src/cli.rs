@@ -247,7 +247,41 @@ struct CommandInfo {
     requires_admin: bool,
 }
 
+fn radial_presets() -> Vec<desk_core::config::RadialMenuItem> {
+    let mac = cfg!(target_os = "macos");
+    let screenshot = ActionBinding::KeyCombo(desk_core::config::KeyCombo::screenshot()).to_string();
+    let mut actions = vec![
+        ("mic", "切换麦克风", "SystemAction: CycleMicrophone"),
+        ("screenshot", "截图", screenshot.as_str()),
+        ("switch", "切换窗口", if mac { "KeyCombo: LeftWindows+Tab" } else { "KeyCombo: LeftAlt+Tab" }),
+        ("copy", "复制", if mac { "KeyCombo: LeftWindows+C" } else { "KeyCombo: LeftControl+C" }),
+        ("paste", "粘贴", if mac { "KeyCombo: LeftWindows+V" } else { "KeyCombo: LeftControl+V" }),
+        ("enter", "确认", "Key: Return"),
+        ("escape", "返回", "Key: Escape"),
+        ("space", "空格", "Key: Space"),
+    ];
+    if cfg!(windows) {
+        actions.push(("keyboard", "触摸键盘", "SystemAction: ToggleTouchKeyboard"));
+    }
+    actions.push(("none", "留空", "None"));
+    actions.into_iter().map(|(id, label, action)| desk_core::config::RadialMenuItem {
+        id: id.into(), label: label.into(), action: ActionBinding::try_parse(action).expect("内置预设"),
+    }).collect()
+}
+
 const COMMAND_INFOS: &[CommandInfo] = &[
+    CommandInfo {
+        name: "radial",
+        usage: "radial presets|on|off|set <0..7> <预设 ID 或动作> [标签] [--json]",
+        description: "编辑 RT 轮盘。0 为正上，顺时针编号，none 清空对应方向。",
+        requires_admin: false,
+    },
+    CommandInfo {
+        name: "mic",
+        usage: "mic list|select [设备 ID ...]|cycle [--json]",
+        description: "枚举输入端点、按顺序保存轮换列表或立即切换系统默认麦克风。",
+        requires_admin: false,
+    },
     CommandInfo {
         name: "daemon",
         usage: "daemon [--control-stdin] [--config <path>] [--status <path>]",
@@ -465,6 +499,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             "daemon" => self.run_daemon_cmd(rest, options),
             "status" => self.run_status(rest, options),
             "config" => self.run_config(rest, options),
+            "radial" | "mic" => self.run_radial(&cmd, rest, options),
             "schema" => self.run_schema(rest),
             "sync-steam" => self.run_sync_steam(rest, options),
             "autostart" => self.run_autostart(rest),
@@ -852,6 +887,64 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
                 format!("未知的 config 子命令“{sub}”。合法子命令：path、get、set、bind、reset。"),
             )),
         }
+    }
+
+    fn run_radial(&mut self, cmd: &str, rest: &[String], options: &GlobalOptions) -> Result<i32, CliErr> {
+        let args: Vec<_> = rest.iter().map(String::as_str).collect();
+        let path = self.resolve_paths(options).0;
+        let store = ConfigStore::new(&path);
+        let audio_error = |e| CliErr::op("microphone_error", e);
+        let response = match (cmd, args.as_slice()) {
+            ("radial", ["presets"]) => json!({ "presets": radial_presets() }),
+            ("mic", ["list"]) => json!({ "devices": crate::audio::list().map_err(audio_error)? }),
+            ("mic", ["cycle"]) => {
+                let config = store.load().map_err(map_store_err)?;
+                let device = crate::audio::cycle(&config.right_trigger_hold.radial_menu.microphone_ids)
+                    .map_err(audio_error)?;
+                json!({ "ok": true, "device": device })
+            }
+            _ => {
+                let mut config = store.load().map_err(map_store_err)?;
+                let rt = &mut config.right_trigger_hold;
+                let menu = &mut rt.radial_menu;
+                match (cmd, args.as_slice()) {
+                    ("radial", [mode @ ("on" | "off")]) => {
+                        rt.enabled = *mode == "on";
+                        if rt.enabled && menu.items.is_empty() {
+                            menu.items.push(radial_presets().remove(0));
+                        }
+                    }
+                    ("mic", ["select", ids @ ..]) => {
+                        menu.microphone_ids = ids.iter().map(|s| s.to_string()).collect();
+                    }
+                    ("radial", ["set", index, binding, labels @ ..]) if labels.len() <= 1 => {
+                        let index = index.parse::<usize>().ok().filter(|i| *i < 8)
+                            .ok_or_else(|| CliErr::usage("invalid_sector", "轮盘方向应为 0 到 7"))?;
+                        let mut item = match radial_presets().into_iter().find(|p| p.id == *binding) {
+                            Some(preset) => preset,
+                            None => desk_core::config::RadialMenuItem {
+                                id: format!("custom-{index}"),
+                                label: binding.to_string(),
+                                action: ActionBinding::try_parse(binding)
+                                    .ok_or_else(|| CliErr::usage("invalid_action", "无法识别轮盘动作"))?,
+                            },
+                        };
+                        if let Some(label) = labels.first().filter(|s| !s.trim().is_empty()) {
+                            item.label = label.trim().to_string();
+                        }
+                        if menu.items.len() <= index {
+                            menu.items.resize(index + 1, Default::default());
+                        }
+                        menu.items[index] = item;
+                    }
+                    _ => return Err(CliErr::usage("invalid_arguments", "请运行 help radial 或 help mic 查看用法")),
+                }
+                store.save(&config).map_err(map_store_err)?;
+                json!({ "ok": true, "config": config, "configPath": path, "hotReload": true })
+            }
+        };
+        self.write_json(&response);
+        Ok(0)
     }
 
     fn run_config_path(&mut self, args: &[String], options: &GlobalOptions) -> Result<i32, CliErr> {
@@ -2514,7 +2607,8 @@ fn build_schema_json() -> Value {
             "SystemAction: ToggleTouchKeyboard",
             "None"
         ],
-        "validSystemActionNames": [SystemActionType::ToggleTouchKeyboard.as_str()],
+        "validSystemActionNames": [SystemActionType::ToggleTouchKeyboard.as_str(), SystemActionType::CycleMicrophone.as_str()],
+        "radialPresets": radial_presets(),
         "steamSyncSlots": steam_sync_slots,
         "steamSyncTarget": r"<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf",
         "steamSyncBlankTarget": r"<Steam>\controller_base\templates\controller_triton_desk_mouse_blank.vdf",
@@ -2533,6 +2627,7 @@ fn build_schema_json() -> Value {
                 r#"{"event":"ready","pid":1234,"version":"2.0.0"}"#,
                 r#"{"event":"status","status":{}}"#,
                 r#"{"event":"radial","action":"open|update|commit|cancel","sessionId":1,"activeIndex":0,"items":[]}"#,
+                r#"{"event":"microphone","ok":true,"message":"麦克风名称"}"#,
                 r#"{"event":"log","level":"info|warn|error","message":"..."}"#
             ]
         },

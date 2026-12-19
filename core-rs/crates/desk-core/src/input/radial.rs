@@ -7,7 +7,15 @@ use crate::input::{IHapticFeedback, NullHapticFeedback};
 
 /// 轮盘 UI 的主机口子：实现必须快速返回、绝不阻塞。
 pub trait IRadialMenuHost: Send + Sync {
-    /// 一次轮盘会话打开（`session_id` 递增唯一，`item_count` 为预留条目数）。
+    /// 将本次操作的设备顺序交给后台线程。
+    fn cycle_microphone(&self, _ids: &[String]) {}
+
+    /// 打开时取映射器已经生效的快照，避免热重载与界面标签不同步。
+    fn open_menu(&self, session_id: i32, options: &RadialMenuOptions) {
+        self.open(session_id, options.items.len());
+    }
+
+    /// 一次轮盘会话打开（`session_id` 递增唯一，`item_count` 为配置条目数）。
     fn open(&self, session_id: i32, item_count: usize);
 
     /// 当前选中的扇区（`0` = 正上，顺时针 `0..7`；`None` 表示位于中心死区）。
@@ -114,7 +122,7 @@ impl RadialMenuStateMachine {
         self.magnitude
     }
 
-    /// 预留条目数（仅用于传给主机）。
+    /// 配置条目数（仅用于传给主机）。
     pub fn item_count(&self) -> usize {
         self.options.items.len()
     }
@@ -133,7 +141,7 @@ impl RadialMenuStateMachine {
         }
 
         let mut opened = false;
-        let closed = false;
+        let closed = self.open && (!trigger.is_finite() || trigger <= 0.0 || trigger < self.exit_threshold);
 
         if !self.open {
             if !trigger.is_finite() || trigger < self.enter_threshold {
@@ -155,21 +163,6 @@ impl RadialMenuStateMachine {
             self.selected_index = None;
             self.angle_degrees = 0.0;
             opened = true;
-        } else if !trigger.is_finite() || trigger < self.exit_threshold {
-            self.open = false;
-            self.selected_index = None;
-            self.angle_degrees = 0.0;
-            self.magnitude = magnitude;
-            return RadialMenuUpdate {
-                session_opened: false,
-                session_closed: true,
-                selection_changed: false,
-                session_id: self.session_id,
-                selected_index: None,
-                angle_degrees: 0.0,
-                magnitude,
-                in_deadzone: true,
-            };
         }
 
         let previous_index = self.selected_index;
@@ -180,13 +173,16 @@ impl RadialMenuStateMachine {
         let mut has_angle = false;
         let mut angle = 0.0;
 
-        if magnitude >= inner_deadzone || (previous_index.is_some() && magnitude >= exit_deadzone) {
+        if magnitude > 0.0
+            && (magnitude >= inner_deadzone
+                || (previous_index.is_some() && magnitude >= exit_deadzone))
+        {
             has_angle = true;
             angle = Self::relative_angle(x, y, self.options.rotation_offset_degrees);
         }
 
         if let Some(current) = previous_index {
-            if magnitude >= exit_deadzone {
+            if magnitude > 0.0 && magnitude >= exit_deadzone {
                 if has_angle {
                     self.angle_degrees = angle;
                     if magnitude >= inner_deadzone {
@@ -211,9 +207,19 @@ impl RadialMenuStateMachine {
             self.angle_degrees = 0.0;
         }
 
-        let selection_changed = previous_index != self.selected_index;
+        // 松开帧也要采样摇杆，避免同帧回中误触；异常扳机读数只取消。
+        let selected_index = if trigger.is_finite() {
+            self.selected_index
+        } else {
+            None
+        };
+        let selection_changed = !closed && previous_index != selected_index;
+        if closed {
+            self.cancel();
+        }
         if selection_changed && self.selected_index.is_some() {
-            self.haptic_feedback.pulse_radial_selection_changed(strength);
+            self.haptic_feedback
+                .pulse_radial_selection_changed(strength);
         }
 
         RadialMenuUpdate {
@@ -221,10 +227,10 @@ impl RadialMenuStateMachine {
             session_closed: closed,
             selection_changed,
             session_id: self.session_id,
-            selected_index: self.selected_index,
-            angle_degrees: self.angle_degrees,
+            selected_index,
+            angle_degrees: angle,
             magnitude,
-            in_deadzone: self.selected_index.is_none(),
+            in_deadzone: selected_index.is_none(),
         }
     }
 

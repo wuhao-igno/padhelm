@@ -468,7 +468,7 @@ impl IInputInjector for LinuxUinputInjector {
 
     fn system_action(&mut self, action: SystemActionType) {
         match action {
-            SystemActionType::None => {}
+            SystemActionType::None | SystemActionType::CycleMicrophone => {}
             SystemActionType::ToggleTouchKeyboard => {
                 // 放到独立后台线程执行，绝不阻塞 125Hz 轮询循环。
                 // Steam Deck 桌面模式下推荐由 Steam Blank 模板直接保留 View -> SHOW_KEYBOARD，

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::clock::{Clock, SystemClock};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, KeyCombo};
 use crate::input::{
     ActionBindingCompat, ControllerButton, ControllerButtonCatalog, ControllerState,
     IHapticFeedback, IInputInjector, IRadialMenuHost, LeftPadClickGate, MouseButtonKind,
@@ -26,6 +26,8 @@ pub struct InputMapper {
     left_pad_click_gate: LeftPadClickGate,
     radial_menu_host: Arc<dyn IRadialMenuHost>,
     radial_menu: RadialMenuStateMachine,
+    wait_for_rt_release: bool,
+    screenshot_due_ms: Option<u64>,
 
     config: AppConfig,
     last_buttons: ControllerButton,
@@ -109,6 +111,8 @@ impl InputMapper {
             left_pad_click_gate,
             radial_menu_host,
             radial_menu,
+            wait_for_rt_release: false,
+            screenshot_due_ms: None,
             config,
             last_buttons: ControllerButton::NONE,
             suppressed_until_release: ControllerButton::NONE,
@@ -146,6 +150,8 @@ impl InputMapper {
         !self.action_refs.is_empty()
             || !self.held_key_refs.is_empty()
             || !self.left_layer_held_modifiers.is_empty()
+            || self.radial_menu.is_open()
+            || self.screenshot_due_ms.is_some()
             || self.right_touch_active
             || self.left_touch_active
     }
@@ -221,7 +227,30 @@ impl InputMapper {
             return;
         }
 
+        // 让桌面界面先收到 commit 并隐藏轮盘。等待期间保持轮询，重开轮盘则取消旧请求。
+        if let Some(due) = self.screenshot_due_ms {
+            let now = self.clock.now_ms();
+            if state.right_trigger >= self.config.right_trigger_hold.enter_threshold {
+                self.screenshot_due_ms = None;
+            } else if now < due {
+                self.last_buttons = state.buttons;
+                self.suppressed_until_release = state.buttons;
+                return;
+            } else {
+                self.screenshot_due_ms = None;
+                // 从长时间卡顿恢复时不补发过期按键。
+                if now - due < 500 {
+                    let action = ActionBindingCompat::KeyCombo(KeyCombo::screenshot());
+                    self.emit_down(action, injector);
+                    self.emit_up(action, injector);
+                }
+            }
+        }
         self.process_layers(state, injector);
+        if self.radial_menu.is_open() || self.screenshot_due_ms.is_some() {
+            self.reset_touchpads();
+            return;
+        }
         self.process_buttons(state.buttons, injector);
         self.process_right_touchpad(state.right_touchpad, injector);
         self.process_left_touchpad(state.left_touchpad, injector);
@@ -229,6 +258,7 @@ impl InputMapper {
 
     /// 安全释放：对所有仍按住的键盘键和鼠标键各发一次 up，清空状态并调用 `injector.release_all()`。
     pub fn reset_and_release(&mut self, injector: &mut dyn IInputInjector) {
+        self.screenshot_due_ms = None;
         self.release_held_actions_only(injector);
         self.last_buttons = ControllerButton::NONE;
         self.suppressed_until_release = ControllerButton::NONE;
@@ -272,7 +302,10 @@ impl InputMapper {
     }
 
     fn process_layers(&mut self, state: &ControllerState, injector: &mut dyn IInputInjector) {
-        if self.config.right_trigger_hold.enabled {
+        if state.right_trigger <= 0.0 || state.right_trigger < self.config.right_trigger_hold.exit_threshold {
+            self.wait_for_rt_release = false;
+        }
+        if self.config.right_trigger_hold.enabled && !self.wait_for_rt_release {
             let update = self.radial_menu.update(
                 state.right_trigger,
                 state.right_stick_x,
@@ -285,7 +318,7 @@ impl InputMapper {
                 self.left_layer_active = false;
                 self.flush_for_layer_switch(state.buttons, injector);
                 self.radial_menu_host
-                    .open(update.session_id, self.radial_menu.item_count());
+                    .open_menu(update.session_id, &self.config.right_trigger_hold.radial_menu);
             }
 
             if update.selection_changed {
@@ -294,7 +327,20 @@ impl InputMapper {
             }
 
             if update.session_closed {
-                self.radial_menu_host.close(update.session_id, None);
+                self.flush_for_layer_switch(state.buttons, injector);
+                let selection = update.selected_index.and_then(|index| {
+                    let item = self.config.right_trigger_hold.radial_menu.items.get(index)?;
+                    (item.action != ActionBindingCompat::None).then_some((index, item.action))
+                });
+                self.radial_menu_host.close(update.session_id, selection.map(|s| s.0));
+                if let Some((_, action)) = selection {
+                    if action == ActionBindingCompat::KeyCombo(KeyCombo::screenshot()) {
+                        self.screenshot_due_ms = Some(self.clock.now_ms().saturating_add(100));
+                        return;
+                    }
+                    self.emit_down(action, injector);
+                    self.emit_up(action, injector);
+                }
             }
         } else if self.radial_menu.is_open() {
             self.close_radial_menu_if_open();
@@ -319,6 +365,7 @@ impl InputMapper {
         if !self.radial_menu.cancel() {
             return;
         }
+        self.wait_for_rt_release = true;
         let session_id = self.radial_menu.session_id();
         self.radial_menu_host.close(session_id, None);
     }
@@ -527,7 +574,13 @@ impl InputMapper {
             self.click_damp_accum_x = 0.0;
             self.click_damp_accum_y = 0.0;
         } else if let Some(action) = binding.as_system_action() {
-            injector.system_action(action);
+            if action == crate::config::SystemActionType::CycleMicrophone {
+                self.radial_menu_host.cycle_microphone(
+                    &self.config.right_trigger_hold.radial_menu.microphone_ids,
+                );
+            } else {
+                injector.system_action(action);
+            }
         }
     }
 
