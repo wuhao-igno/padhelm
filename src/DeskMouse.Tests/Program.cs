@@ -49,6 +49,8 @@ internal static class Program
             Run("双触摸板按压：默认映射、门控、CLICK_STRONG 触觉与滚轮暂停", TestTrackpadClickIntegration);
             Run("左扳机修饰层：阈值迟滞与切层防卡键", TestLeftTriggerHoldLayer);
             Run("透明悬浮轮盘与方向映射", TestRadialArtwork);
+            Run("浮动键盘：退格连删与松手保护", TestKeyboardPress);
+            Run("浮动键盘：明暗主题、左板选键与鼠标悬停", TestKeyboardArtwork);
             Run("RadialMenuStateMachine：8 扇区/迟滞/SessionId/取消", TestRadialMenuStateMachine);
             Run("RadialMenu 与 LeftTriggerHold 的优先级及主机口子", TestRadialMenuIntegration);
             Run("SDL 白名单、模拟量归一化与 Lizard Mode 恢复安全策略", TestControllerIdentityAndLizardFrames);
@@ -212,6 +214,54 @@ internal static class Program
     // ------------------------------------------------------------------
     // 1. 默认配置
     // ------------------------------------------------------------------
+
+    private static void TestKeyboardPress()
+    {
+        var press = new DeskMouse.App.KeyboardPress();
+        press.Begin(29, 123, true);
+        Assert(press.Repeating, "按下退格立即触发");
+        Assert(press.CanRepeat(29, 123) && press.CanRepeat(29, 123), "原窗口按住可持续退格");
+        Assert(!press.CanRepeat(28, 123), "移出时停止");
+        Assert(!press.CanRepeat(29, 456), "切换窗口时停止");
+        Equal(-1, press.End(), "松开退格不能多删一次");
+        Assert(!press.CanRepeat(29, 123), "结束后即使收到定时器回调也不再删除");
+        press.Begin(23, 123, false);
+        Assert(!press.CanRepeat(23, 123), "普通键不连发");
+        Equal(23, press.End(), "普通键松开输入一次");
+        press.Begin(29, 0, true);
+        Assert(!press.Repeating, "无前台窗口禁止连删");
+    }
+
+    private static void TestKeyboardArtwork()
+    {
+        const string sample = """
+            {"session":3,"revision":1,"visible":true,
+             "selected":0,"pressed":false,"shift":false,"symbols":false,"blocked":false,
+             "keys":[{"row":2,"x":27,"width":9,"label":"F"},{"row":2,"x":54,"width":9,"label":"J"}]}
+            """;
+        var frame = JsonSerializer.Deserialize<DeskMouse.App.DaemonBridge.KeyboardFrame>(sample,
+            DeskMouse.App.DaemonBridge.DaemonJson.Options)!;
+        Assert(frame is { Session: 3, Selected: 0, Keys.Length: 2 }, "键盘协议解码");
+        using var bitmap = new System.Drawing.Bitmap(1000, 407);
+        using var g = System.Drawing.Graphics.FromImage(bitmap);
+        var first = DeskMouse.App.KeyboardOverlay.KeyBox(frame.Keys![0], 1000);
+        var second = DeskMouse.App.KeyboardOverlay.KeyBox(frame.Keys[1], 1000);
+        using var overlay = new DeskMouse.App.KeyboardOverlay((_, _, _) => { });
+        Assert(overlay.Opacity is > .5 and < 1, "键盘应半透明");
+        foreach (bool light in new[] { true, false })
+        {
+            void Draw(bool pressed, int hover) => DeskMouse.App.KeyboardOverlay.Draw(g, 1000,
+                frame with { Pressed = pressed }, frame.Keys!, hover, -1, false, light);
+            Draw(false, -1);
+            var green = bitmap.GetPixel((int)first.X + 20, (int)first.Y + 35);
+            var edge = bitmap.GetPixel((int)second.X, (int)second.Y + 30);
+            Assert(green.G > green.R, "左板选中键使用绿色");
+            Assert((bitmap.GetPixel(10, 100).GetBrightness() > .5) == light, "底色跟随主题");
+            Draw(true, 1);
+            Assert(bitmap.GetPixel((int)first.X + 20, (int)first.Y + 35) != green, "轻按应有反馈");
+            Assert(bitmap.GetPixel((int)second.X, (int)second.Y + 30) != edge, "鼠标能同时悬停另一键");
+        }
+    }
 
     private static void TestRadialArtwork()
     {

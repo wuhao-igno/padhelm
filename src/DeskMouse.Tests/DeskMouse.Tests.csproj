@@ -18,6 +18,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <Compile Include="..\DeskMouse.App\RadialArtwork.cs" Link="RadialArtwork.cs" />
+    <Compile Include="..\DeskMouse.App\KeyboardOverlay.cs" Link="KeyboardOverlay.cs" />
     <Compile Include="..\DeskMouse.App\DaemonBridge\DaemonModels.cs" Link="DaemonModels.cs" />
     <ProjectReference Include="..\DeskMouse.Core\DeskMouse.Core.csproj" />
   </ItemGroup>

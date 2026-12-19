@@ -88,12 +88,13 @@ public sealed partial class MainWindow : Window
         new("音量+", "Key: VolumeUp"),
         new("音量-", "Key: VolumeDown"),
         new("播放暂停", "Key: MediaPlayPause"),
-        new("切换触摸键盘（SystemAction: ToggleTouchKeyboard）", "SystemAction: ToggleTouchKeyboard"),
+        new("切换浮动键盘（SystemAction: ToggleTouchKeyboard）", "SystemAction: ToggleTouchKeyboard"),
         new("未绑定", "None"),
     };
 
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly DaemonProcessHost _daemonHost;
+    private KeyboardOverlay? _keyboard;
     private readonly DaemonCliClient _cliClient;
     private readonly SemaphoreSlim _configOpLock = new(1, 1);
     private readonly bool _isAdministrator;
@@ -148,6 +149,7 @@ public sealed partial class MainWindow : Window
         _daemonHost.ReadyReceived += OnDaemonReadyReceived;
         _daemonHost.StatusReceived += OnDaemonStatusReceived;
         _daemonHost.RadialEventReceived += OnDaemonRadialEventReceived;
+        _daemonHost.KeyboardReceived += OnKeyboardReceived;
         _daemonHost.MicrophoneReceived += OnMicrophoneReceived;
         _daemonHost.LogReceived += OnDaemonLogReceived;
         _daemonHost.ProcessExited += OnDaemonProcessExited;
@@ -567,6 +569,8 @@ public sealed partial class MainWindow : Window
 
         _coreCleanedUp = true;
         _overlay?.Close();
+        _keyboard?.Dispose();
+        _keyboard = null;
         _overlay = null;
         _daemonHost.MicrophoneReceived -= OnMicrophoneReceived;
         StopTimers();
@@ -576,6 +580,7 @@ public sealed partial class MainWindow : Window
             _daemonHost.ReadyReceived -= OnDaemonReadyReceived;
             _daemonHost.StatusReceived -= OnDaemonStatusReceived;
             _daemonHost.RadialEventReceived -= OnDaemonRadialEventReceived;
+            _daemonHost.KeyboardReceived -= OnKeyboardReceived;
             _daemonHost.LogReceived -= OnDaemonLogReceived;
             _daemonHost.ProcessExited -= OnDaemonProcessExited;
         }
@@ -1580,6 +1585,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            _ = _daemonHost.EnableKeyboardAsync();
             DaemonPidText.Text = pid > 0
                 ? $"守护核心 PID {pid} · v{(string.IsNullOrWhiteSpace(version) ? "2.0.0" : version)}"
                 : "守护核心已就绪";
@@ -1591,6 +1597,25 @@ public sealed partial class MainWindow : Window
     {
         _dispatcherQueue.TryEnqueue(() => HandleDaemonStatusOnUiThread(status));
     }
+
+    private void OnKeyboardReceived(KeyboardFrame frame) => _dispatcherQueue.TryEnqueue(() =>
+    {
+        if (_exiting) return;
+        try
+        {
+            if (!frame.Visible) { _keyboard?.Hide(); return; }
+            _keyboard ??= new KeyboardOverlay((state, action, hwnd) =>
+                _ = _daemonHost.SendKeyboardAsync(state, action, hwnd));
+            _keyboard.Display(frame);
+        }
+        catch (Exception ex)
+        {
+            _keyboard?.Dispose();
+            _keyboard = null;
+            AppendLog("浮动键盘显示失败，切换系统键盘：" + ex.Message);
+            _ = _daemonHost.SendKeyboardAsync(frame, "fallback");
+        }
+    });
 
     private void OnDaemonRadialEventReceived(DaemonRadialEvent radialEvent)
     {
@@ -1635,6 +1660,7 @@ public sealed partial class MainWindow : Window
             }
 
             _overlay?.Dismiss();
+            _keyboard?.Hide();
             DaemonPidText.Text = $"守护核心已退出（代码 {exitCode}）";
         });
     }

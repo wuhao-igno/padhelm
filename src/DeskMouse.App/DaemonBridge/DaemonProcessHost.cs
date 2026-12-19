@@ -42,6 +42,7 @@ public sealed class DaemonProcessHost : IDisposable
 
     /// <summary>收到右扳机 8 扇区轮盘事件。</summary>
     public event Action<DaemonRadialEvent>? RadialEventReceived;
+    public event Action<KeyboardFrame>? KeyboardReceived;
     public event Action<bool, string>? MicrophoneReceived;
 
     /// <summary>收到守护进程日志或宿主诊断日志（level: info/warn/error, message）。</summary>
@@ -370,6 +371,14 @@ public sealed class DaemonProcessHost : IDisposable
         _monitorTask = Task.Run(() => MonitorProcessSessionAsync(process, generation));
     }
 
+    public Task EnableKeyboardAsync() => SendCommandJsonAsync("{\"cmd\":\"keyboardEnable\"}", default);
+
+    public Task SendKeyboardAsync(KeyboardFrame state, object action, long foreground = 0) =>
+        SendCommandJsonAsync(JsonSerializer.Serialize(new
+        {
+            cmd = "keyboard", state.Session, state.Revision, action, foreground
+        }, DaemonJson.Options), default);
+
     private async Task SendCommandJsonAsync(string jsonLine, CancellationToken cancellationToken)
     {
         Process? target;
@@ -657,6 +666,10 @@ public sealed class DaemonProcessHost : IDisposable
                     break;
                 }
 
+                case "keyboard":
+                    if (root.GetProperty("state").Deserialize<KeyboardFrame>(DaemonJson.Options) is { } frame)
+                        KeyboardReceived?.Invoke(frame);
+                    break;
                 case "microphone":
                     MicrophoneReceived?.Invoke(root.GetProperty("ok").GetBoolean(),
                         root.GetProperty("message").GetString() ?? "");
