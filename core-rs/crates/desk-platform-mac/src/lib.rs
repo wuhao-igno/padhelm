@@ -9,6 +9,8 @@
 
 #[cfg(target_os = "macos")]
 pub mod mac_ffi;
+#[cfg(target_os = "macos")]
+pub mod audio;
 
 pub mod autostart;
 pub mod mac_injector;

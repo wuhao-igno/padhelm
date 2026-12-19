@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 pub mod win32_ffi;
+#[cfg(windows)]
+pub mod audio;
 
 pub mod autostart;
 pub mod hid_triton;
