@@ -1,8 +1,21 @@
-# Padhelm
+# <img src="docs/padhelm.svg" width="48" alt=""> Padhelm
 
 用 Steam Controller 操作电脑。右手移动鼠标，左手滚动网页，按 View 就能在 Windows 上打字。
 
-## 从这里开始
+## 让 Agent 帮你安装
+
+这里提供源码。把下面这段话复制给能在目标电脑上运行命令的 AI Agent。想自己维护改动，可以先 Fork，把链接换成自己的仓库。
+
+```text
+请从 https://github.com/wuhao-igno/padhelm 获取源码，已有工作目录就复用。
+先读 AGENTS.md 和 docs/agent-install.md，识别本机系统、手柄和已有安装，保留个人配置与本地签名。
+按对应平台的指南检查依赖、运行测试，在本机打包并安装。遇到需要授权的系统操作请说明后再进行。
+最后启动并验证，告诉我哪些项目还需要手柄实测。不要改动 Steam 布局或安装额外驱动。
+```
+
+[安装、升级与保留 Mac 签名](docs/agent-install.md) · [让 Agent 定制右扳机轮盘](docs/radial.md)
+
+## 按平台查看
 
 | 设备 | 安装与使用 |
 | --- | --- |
