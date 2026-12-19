@@ -171,3 +171,6 @@ finally {
         try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch { }
     }
 }
+
+# 首次下载也要向启用严格模式的上层脚本返回明确的退出码。
+exit 0
