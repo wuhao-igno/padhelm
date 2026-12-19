@@ -79,7 +79,7 @@ $"""
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>开机登录后静默以管理员权限启动 Steam Controller 桌面鼠到系统托盘（免 UAC 弹窗）。</Description>
+    <Description>开机登录后静默以管理员权限启动 Padhelm 到系统托盘（免 UAC 弹窗）。</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

@@ -10,7 +10,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Steam Controller 桌面鼠 macOS 原生菜单栏入口（零 FFI 薄壳）。
+/// Padhelm macOS 原生菜单栏入口（零 FFI 薄壳）。
 @main
 struct DeskMouseMacApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
@@ -18,7 +18,7 @@ struct DeskMouseMacApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        MenuBarExtra("Steam Controller 桌面鼠", systemImage: vm.menuBarIconName) {
+        MenuBarExtra("Padhelm", systemImage: vm.menuBarIconName) {
             menuContent
                 .onAppear {
                     appDelegate.viewModel = vm
@@ -26,7 +26,7 @@ struct DeskMouseMacApp: App {
                 }
         }
 
-        Window("Steam Controller 桌面鼠设置", id: "settings") {
+        Window("Padhelm 设置", id: "settings") {
             SettingsView(vm: vm)
         }
         .defaultSize(width: 600, height: 680)
@@ -54,7 +54,7 @@ struct DeskMouseMacApp: App {
 
         Divider()
 
-        Button(vm.isPaused ? "恢复桌面鼠" : "暂停桌面鼠") {
+        Button(vm.isPaused ? "恢复 Padhelm" : "暂停 Padhelm") {
             vm.togglePause()
         }
 
@@ -89,7 +89,7 @@ struct DeskMouseMacApp: App {
 
         Divider()
 
-        Button("退出 Steam Controller 桌面鼠") {
+        Button("退出 Padhelm") {
             vm.shutdown()
             NSApplication.shared.terminate(nil)
         }

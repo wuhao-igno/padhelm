@@ -5,7 +5,7 @@ namespace DeskMouse.Core.Input;
 
 /// <summary>
 /// 精简的 SDL3 P/Invoke 声明（CallingConvention.Cdecl）与 SDL3.dll 定位器。
-/// 只声明桌面鼠需要的手柄/触控板 API，不链接 SDL 的窗口、音频或渲染模块。
+/// 只声明Padhelm 需要的手柄/触控板 API，不链接 SDL 的窗口、音频或渲染模块。
 /// </summary>
 internal static class Sdl3Native
 {

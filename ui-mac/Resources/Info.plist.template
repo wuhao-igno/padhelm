@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>Steam Controller 桌面鼠</string>
+    <string>Padhelm</string>
     <key>CFBundleExecutable</key>
     <string>DeskMouseMac</string>
     <key>CFBundleIdentifier</key>
@@ -13,13 +13,15 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>SteamControllerDesk</string>
+    <string>Padhelm</string>
+    <key>CFBundleIconFile</key>
+    <string>Padhelm.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.0</string>
+    <string>2.4.2</string>
     <key>CFBundleVersion</key>
-    <string>220</string>
+    <string>242</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -27,6 +29,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSInputMonitoringUsageDescription</key>
-    <string>Steam Controller 桌面鼠需要输入监控权限以通过 HID 读取物理 Steam Controller 双触摸板与按键状态。</string>
+    <string>Padhelm 需要输入监控权限以通过 HID 读取物理 Steam Controller 双触摸板与按键状态。</string>
 </dict>
 </plist>

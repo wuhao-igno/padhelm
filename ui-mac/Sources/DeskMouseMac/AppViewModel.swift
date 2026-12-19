@@ -109,10 +109,10 @@ final class AppViewModel: ObservableObject {
     func togglePause() {
         if isPaused {
             host.sendResume()
-            appendLog(level: "info", message: "已请求恢复桌面鼠输入。")
+            appendLog(level: "info", message: "已请求恢复 Padhelm 输入。")
         } else {
             host.sendPause()
-            appendLog(level: "info", message: "已请求暂停桌面鼠输入。")
+            appendLog(level: "info", message: "已请求暂停 Padhelm 输入。")
         }
     }
 

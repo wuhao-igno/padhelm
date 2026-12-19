@@ -21,7 +21,7 @@ pub fn is_physical_steam_deck(vendor_id: u16, product_id: u16) -> bool {
     vendor_id == VALVE_VENDOR_ID && product_id == STEAM_DECK_PRODUCT_ID
 }
 
-/// 判断一个手柄身份是否是应该由 DeskMouse 接管的物理 Steam Controller。
+/// 判断一个手柄身份是否是应该由 Padhelm 接管的物理 Steam Controller。
 /// 显式排除 `0x11FF` 与名称包含 `"Steam Virtual Gamepad"`（忽略大小写）的虚拟手柄。
 pub fn is_physical_steam_controller(vendor_id: u16, product_id: u16, name: Option<&str>) -> bool {
     if product_id == STEAM_VIRTUAL_GAMEPAD_PRODUCT_ID {

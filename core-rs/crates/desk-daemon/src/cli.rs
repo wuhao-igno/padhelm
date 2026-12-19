@@ -285,7 +285,7 @@ const COMMAND_INFOS: &[CommandInfo] = &[
     CommandInfo {
         name: "daemon",
         usage: "daemon [--control-stdin] [--config <path>] [--status <path>]",
-        description: "启动 DeskMouse 125Hz 原生守护引擎（可选 --control-stdin 启用零 FFI 双向 NDJSON 控制协议，遇 EOF 立即优雅退出）。",
+        description: "启动 Padhelm 125Hz 原生守护引擎（可选 --control-stdin 启用零 FFI 双向 NDJSON 控制协议，遇 EOF 立即优雅退出）。",
         requires_admin: false,
     },
     CommandInfo {
@@ -398,8 +398,8 @@ const EXAMPLE_COMMANDS: &[&str] = &[
     r#"desk-daemon.exe config bind RightTrackpadClick "MouseButton: Left" --json"#,
     r#"desk-daemon.exe config bind West "SystemAction: ToggleTouchKeyboard" --json"#,
     "desk-daemon.exe autostart status --json",
-    r#"desk-daemon.exe autostart xml --exe "C:\Program Files\DeskMouse\desk-daemon.exe" --json"#,
-    r#"desk-daemon.exe autostart on --exe "C:\Program Files\DeskMouse\desk-daemon.exe" --json"#,
+    r#"desk-daemon.exe autostart xml --exe "C:\Program Files\Steam Controller Desk\DeskMouse.exe" --json"#,
+    r#"desk-daemon.exe autostart on --exe "C:\Program Files\Steam Controller Desk\DeskMouse.exe" --json"#,
     "desk-daemon.exe config set leftTriggerHold.enabled true --json",
     r#"desk-daemon.exe config bind East "Key: Back" --layer leftTrigger --json"#,
     r#"desk-daemon.exe config bind South "Key: Space" --layer lt --json"#,
@@ -735,7 +735,7 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
             return Ok(0);
         }
 
-        let _ = writeln!(self.stdout, "DeskMouse 运行状态");
+        let _ = writeln!(self.stdout, "Padhelm 运行状态");
         let _ = writeln!(self.stdout, "==================");
 
         match &runtime {
@@ -2558,7 +2558,7 @@ fn build_schema_json() -> Value {
     json!({
         "tool": TOOL_NAME,
         "version": TOOL_VERSION,
-        "description": "Steam Controller 桌面鼠标统一原生二进制（125Hz 守护引擎 + 完整 Agent CLI）。",
+        "description": "Padhelm 命令行工具（125Hz 守护引擎 + 完整 Agent CLI）。",
         "usage": "desk-daemon.exe <命令> [参数...] [--json] [--config <path>] [--status <path>]",
         "globalOptions": [
             {
@@ -2579,7 +2579,7 @@ fn build_schema_json() -> Value {
             },
             {
                 "name": "--version",
-                "description": "输出工具名称与版本号（2.4.1）。"
+                "description": "输出工具名称与版本号（2.4.2）。"
             }
         ],
         "commands": commands,
@@ -2629,7 +2629,7 @@ fn build_schema_json() -> Value {
                 r#"{"cmd":"shutdown"}"#
             ],
             "events": [
-                r#"{"event":"ready","pid":1234,"version":"2.4.1"}"#,
+                r#"{"event":"ready","pid":1234,"version":"2.4.2"}"#,
                 r#"{"event":"status","status":{}}"#,
                 r#"{"event":"radial","action":"open|update|commit|cancel","sessionId":1,"activeIndex":0,"items":[]}"#,
                 r#"{"event":"microphone","ok":true,"message":"麦克风名称"}"#,
@@ -2650,7 +2650,7 @@ fn build_schema_json() -> Value {
         },
         "notes": [
             "所有修改 config.json 的命令都经 ConfigStore 原子保存；运行中的 desk-daemon 会通过防抖轮询自动热重载，无需重启。",
-            "v2.4.1 默认启用 leftTriggerHold（LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab），可通过 config set leftTriggerHold.enabled 与 config bind --layer leftTrigger 管理。",
+            "v2.4.2 默认启用 leftTriggerHold（LT+B=Backspace、LT+A=Space、LT+Y=LeftAlt+Tab），可通过 config set leftTriggerHold.enabled 与 config bind --layer leftTrigger 管理。",
             "sync-steam 默认 dry-run 只读；只有显式 --apply 才会写入 Steam 目录。",
             "sync-steam --mode blank 克隆真实 desktop_neptune.vdf，把全部 group 设为 disabled 并删除 inputs/settings/gameactions，生成配 OffOnlyInGame 的全清零布局；找不到真实基线会直接报错。",
             "autostart on/off 需要管理员权限；xml 与 status 不需要。",
@@ -2662,7 +2662,7 @@ fn build_schema_json() -> Value {
 
 fn build_schema_human() -> String {
     let mut s = String::new();
-    s.push_str("desk-daemon 自描述（schema） — Steam Controller 桌面鼠标统一原生二进制\n");
+    s.push_str("desk-daemon 自描述（schema） — Padhelm 命令行工具\n");
     s.push_str("用法：desk-daemon.exe <命令> [参数...] [--json] [--config <path>] [--status <path>]\n\n");
     s.push_str("合法配置字段（config set）：\n");
     for f in CONFIG_FIELDS {
@@ -2725,7 +2725,7 @@ fn build_help(topics: &[String]) -> String {
 
 fn build_general_help() -> String {
     let mut s = String::new();
-    s.push_str("desk-daemon v2.4.1 — Steam Controller 桌面鼠标统一原生二进制（守护引擎 + Agent CLI）\n\n");
+    s.push_str("desk-daemon v2.4.2 — Padhelm 命令行工具（守护引擎 + Agent CLI）\n\n");
     s.push_str("用法：\n");
     s.push_str("  desk-daemon.exe <命令> [参数...] [--json] [--config <path>] [--status <path>]\n\n");
     s.push_str("全局选项（可放在命令任意位置）：\n");

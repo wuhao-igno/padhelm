@@ -855,7 +855,7 @@ internal static class Program
         Check(beforeBytes.SequenceEqual(File.ReadAllBytes(write.TargetPath)), "目标已存在时 dryRun=true 绝不改写文件");
 
         var overwriteProfile = profile.Clone();
-        overwriteProfile.TemplateTitle = "Steam Controller 桌面鼠标（二次写入）";
+        overwriteProfile.TemplateTitle = "Padhelm 桌面布局（二次写入）";
         var overwrite = SteamVdfSyncService.SyncTemplateToSteam(overwriteProfile, dryRun: false, steamDir: steamRoot);
         Check(overwrite.Written && overwrite.Verified, "二次正式写入成功并通过校验");
         Equal(VdfParser.ParseFile(write.TargetPath).GetScalar("title"), overwriteProfile.TemplateTitle, "二次写入原子替换了 title");
@@ -919,7 +919,7 @@ internal static class Program
         Equal((int)SteamTemplateMode.Mapped, 0, "SteamTemplateMode.Mapped = 0");
         Equal((int)SteamTemplateMode.BlankPassthrough, 1, "SteamTemplateMode.BlankPassthrough = 1");
         Equal(SteamVdfSyncService.BlankTemplateFileName, "controller_triton_desk_mouse_blank.vdf", "清零模板默认文件名");
-        Equal(SteamVdfSyncService.BlankTemplateTitle, "Steam Controller 桌面清零 (DeskMouse 接管)", "清零模板标题");
+        Equal(SteamVdfSyncService.BlankTemplateTitle, "Steam Controller 桌面清零 (Padhelm 接管)", "清零模板标题");
         Equal(SteamSyncProfile.BlankTemplateTitle, SteamVdfSyncService.BlankTemplateTitle, "清零模板标题常量两处一致");
 
         Throws<FileNotFoundException>(

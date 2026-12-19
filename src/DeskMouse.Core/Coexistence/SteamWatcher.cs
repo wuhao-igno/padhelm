@@ -28,7 +28,7 @@ public readonly record struct SteamProbeResult(bool SteamRunning, bool GameRunni
 /// Steam 共存监视器。
 /// <para>OffWhileSteam（默认）：一旦探测到 steam.exe 运行就立即 <see cref="ShouldYield"/> = true；
 /// 退出后必须连续 6 秒都探测不到 steam.exe 才恢复接管（由 Poll 驱动，时间来自可注入的 TimeProvider）。</para>
-/// <para>OffOnlyInGame：Steam 客户端空闲（SteamIdle）时仍由 DeskMouse 接管，只有进入游戏（InGame）才礼让；
+/// <para>OffOnlyInGame：Steam 客户端空闲（SteamIdle）时仍由 Padhelm 接管，只有进入游戏（InGame）才礼让；
 /// 退出游戏回到 SteamIdle 后保留 400ms 的短去抖 <see cref="InGameReclaimDebounce"/>，
 /// 避免与 Steam 拆除虚拟手柄的时机撞车。Steam 进程退出仍走 6 秒 <see cref="ResumeDebounce"/>。</para>
 /// <para>Manual：不自动礼让，由 <see cref="ManualYield"/> 手动开关。</para>

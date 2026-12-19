@@ -14,7 +14,7 @@ internal static class SteamBuiltinBaseline
         root.Add("version", "3");
         root.Add("revision", "1");
         root.Add("title", "Desktop Configuration");
-        root.Add("description", "DeskMouse 内置最小桌面基线");
+        root.Add("description", "Padhelm 内置桌面基线");
         root.Add("controller_type", "controller_neptune");
         root.Add("major_revision", "0");
         root.Add("minor_revision", "0");

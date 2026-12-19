@@ -10,7 +10,7 @@ public enum SteamCoexistenceMode
     Manual = 1,
 
     /// <summary>
-    /// 仅游戏时礼让：Steam 客户端空闲时仍由 DeskMouse 接管，进入游戏后立刻礼让，
+    /// 仅游戏时礼让：Steam 客户端空闲时仍由 Padhelm 接管，进入游戏后立刻礼让，
     /// 退出游戏回到桌面 400ms 后收回控制权。推荐配合 Steam 桌面「清零布局」使用。
     /// </summary>
     OffOnlyInGame = 2,

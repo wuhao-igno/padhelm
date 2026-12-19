@@ -764,7 +764,7 @@ internal static class Program
 
         var humanNoStatus = ExecWith(deps, "status");
         Equal(0, humanNoStatus.ExitCode, "status 人类模式退出码为 0");
-        Contains(humanNoStatus.Stdout, "DeskMouse 运行状态", "status 人类输出标题");
+        Contains(humanNoStatus.Stdout, "Padhelm 运行状态", "status 人类输出标题");
         Contains(humanNoStatus.Stdout, "没有运行态文件", "status 人类输出说明无运行态文件");
         Contains(humanNoStatus.Stdout, "实时 Steam 探测", "status 人类输出含实时 Steam 探测");
         Contains(humanNoStatus.Stdout, "有效绑定数 12", "status 人类输出含有效绑定数 12");

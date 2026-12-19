@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-确保 Steam Controller 桌面鼠使用的官方 SDL3.dll（3.4.22，win32-x64）已就位。
+确保 Padhelm 使用的官方 SDL3.dll（3.4.22，win32-x64）已就位。
 
 .DESCRIPTION
 默认目标：<desk-mouse>/native/win-x64/SDL3.dll。

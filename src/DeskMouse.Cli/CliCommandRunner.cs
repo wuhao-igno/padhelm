@@ -470,7 +470,7 @@ public sealed class CliCommandRunner
             return 0;
         }
 
-        _stdout.WriteLine("DeskMouse 运行状态");
+        _stdout.WriteLine("Padhelm 运行状态");
         _stdout.WriteLine("==================");
 
         if (runtime is null)
@@ -1314,7 +1314,7 @@ public sealed class CliCommandRunner
         {
             ["tool"] = "DeskMouse.Cli",
             ["version"] = "1.4.0",
-            ["description"] = "Steam Controller 桌面鼠标命令行伴随工具（中权限、无需管理员权限的配置/状态/同步/探测命令）。",
+            ["description"] = "Padhelm 旧版命令行工具（中权限、无需管理员权限的配置/状态/同步/探测命令）。",
             ["usage"] = "DeskMouse.Cli.exe <命令> [参数...] [--json] [--config <path>]",
             ["globalOptions"] = new object[]
             {
@@ -1387,7 +1387,7 @@ public sealed class CliCommandRunner
     private static string BuildSchemaHuman()
     {
         var builder = new StringBuilder();
-        builder.AppendLine("DeskMouse.Cli 自描述（schema） — Steam Controller 桌面鼠标命令行伴随工具");
+        builder.AppendLine("DeskMouse.Cli 自描述（schema） — Padhelm 旧版命令行工具");
         builder.AppendLine("用法：DeskMouse.Cli.exe <命令> [参数...] [--json] [--config <path>]");
         builder.AppendLine();
         builder.AppendLine("全局选项：");
@@ -2274,7 +2274,7 @@ public sealed class CliCommandRunner
     private static string BuildGeneralHelp()
     {
         var builder = new StringBuilder();
-        builder.AppendLine("DeskMouse.Cli — Steam Controller 桌面鼠标命令行伴随工具（中权限，运行本身无需管理员权限）");
+        builder.AppendLine("DeskMouse.Cli — Padhelm 旧版命令行工具（中权限，运行本身无需管理员权限）");
         builder.AppendLine();
         builder.AppendLine("用法：");
         builder.AppendLine("  DeskMouse.Cli.exe <命令> [参数...] [--json] [--config <path>]");

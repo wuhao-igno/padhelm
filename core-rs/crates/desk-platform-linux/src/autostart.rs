@@ -64,7 +64,7 @@ impl SystemdUserAutoStart {
         let exe_escaped = self.exe_path.to_string_lossy().replace('"', "\\\"");
         format!(
             "[Unit]\n\
-Description=Steam Controller DeskMouse Daemon (Desktop Mode Only)\n\
+Description=Padhelm (Desktop Mode Only)\n\
 After=plasma-workspace.target\n\
 PartOf=plasma-workspace.target\n\
 \n\

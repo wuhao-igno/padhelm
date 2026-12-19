@@ -353,7 +353,7 @@ public sealed class Sdl3ControllerBackend : IControllerBackend
     }
 
     /// <summary>
-    /// 判断一个手柄身份是否是应该由 DeskMouse 接管的物理 Steam Controller。
+    /// 判断一个手柄身份是否是应该由 Padhelm 接管的物理 Steam Controller。
     /// <para>只接受 Valve 的物理 PID 白名单：0x1102 / 0x1142（2015 初代）与
     /// 0x1302 / 0x1303 / 0x1304 / 0x1305（2026 Triton 系列）。</para>
     /// <para>显式排除 0x11FF 与名称含 “Steam Virtual Gamepad” 的虚拟手柄——它们只是 Steam 把真实手柄

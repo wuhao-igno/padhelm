@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 为 Steam Controller 桌面鼠生成或复用本机固定 macOS 代码签名证书。
+# 为 Padhelm 生成或复用本机固定 macOS 代码签名证书。
 #
 # 签名资产全部保存在仓库内被 .gitignore 忽略的 `.local-signing/` 目录中：
 # - deskmouse-local.p12           : 证书与私钥（PKCS#12，备份后可迁移到其他个人 Mac）
@@ -32,6 +32,14 @@ KEYCHAIN_FILE="${SIGN_DIR}/deskmouse-signing.keychain-db"
 ENV_FILE="${SIGN_DIR}/identity.env"
 
 umask 077
+
+# 部分签名文件丢失时保留现场，避免更新时意外换证或覆盖原钥匙串。
+if [[ -e "${P12_FILE}" || -e "${CER_FILE}" || -e "${KEYCHAIN_FILE}" || -e "${ENV_FILE}" ]]; then
+  if [[ ! -s "${P12_FILE}" || ! -s "${PASS_FILE}" ]]; then
+    echo "错误：本机签名材料不完整。请从备份恢复原 .p12 和 keychain.pass，或检查 DESK_MOUSE_SIGNING_DIR。未重建签名。" >&2
+    exit 1
+  fi
+fi
 mkdir -p "${SIGN_DIR}"
 chmod 700 "${SIGN_DIR}"
 

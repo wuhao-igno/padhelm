@@ -1,4 +1,4 @@
-//! 桌面鼠核心状态机驱动引擎（纯跨平台、可注入时钟与全部 I/O 抽象，支持离线步进集成测试）。
+//! Padhelm 核心状态机驱动引擎（纯跨平台、可注入时钟与全部 I/O 抽象，支持离线步进集成测试）。
 
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ impl Default for DeskMouseEngineOptions {
 /// 状态变化回调函数类型。
 pub type StatusChangedCallback = Box<dyn FnMut(&RuntimeStatus)>;
 
-/// 桌面鼠核心驱动引擎：协调 `SteamWatcher`、`IControllerBackend`、`InputMapper`、
+/// Padhelm 核心驱动引擎：协调 `SteamWatcher`、`IControllerBackend`、`InputMapper`、
 /// `IInputInjector`、`ConfigStore` 与 `RuntimeStatusStore`。
 ///
 /// 通过显式 `start()` / `tick()` / `stop()` 步进推进，无需内部起线程即可完成 100% 确定性集成测试，

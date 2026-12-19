@@ -14,7 +14,7 @@ pub enum SteamCoexistenceMode {
     OffWhileSteam = 0,
     /// 手动：不因 Steam 自动礼让，由用户（UI/CLI）显式切换。
     Manual = 1,
-    /// 仅游戏时礼让：Steam 客户端空闲时仍由 DeskMouse 接管，进入游戏后立刻礼让，
+    /// 仅游戏时礼让：Steam 客户端空闲时仍由 Padhelm 接管，进入游戏后立刻礼让，
     /// 退出游戏回到桌面 400ms 后收回控制权。
     OffOnlyInGame = 2,
 }

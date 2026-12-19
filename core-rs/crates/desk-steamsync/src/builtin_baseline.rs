@@ -14,7 +14,7 @@ pub fn create() -> VdfNode {
     root.add_scalar("version", "3");
     root.add_scalar("revision", "1");
     root.add_scalar("title", "Desktop Configuration");
-    root.add_scalar("description", "DeskMouse 内置最小桌面基线");
+    root.add_scalar("description", "Padhelm 内置桌面基线");
     root.add_scalar("controller_type", "controller_neptune");
     root.add_scalar("major_revision", "0");
     root.add_scalar("minor_revision", "0");

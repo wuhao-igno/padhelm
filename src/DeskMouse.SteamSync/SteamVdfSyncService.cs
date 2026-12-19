@@ -445,7 +445,7 @@ public static class SteamVdfSyncService
                     : $"（{scan.Entry413080Summary}）";
                 warnings.Add(
                     $"序列号配置集 {scan.FileName} 含 413080 条目{summary}，但缺少对应桌面布局 {DesktopAppId}\\{expectedFileName}：" +
-                    "Steam 会回退到内置 steamdesktop.vdf（如 X→PageUp、左触控板反向滚轮），与 DeskMouse 产生冲突。");
+                    "Steam 会回退到内置 steamdesktop.vdf（如 X→PageUp、左触控板反向滚轮），与 Padhelm 产生冲突。");
                 continue;
             }
 
@@ -1446,7 +1446,7 @@ public static class SteamVdfSyncService
     {
         "1. 打开 Steam → 设置 → 控制器 → Steam Controller 桌面布局（2026 款 Steam Controller 的 controller_type 为 controller_triton）。",
         $"2. 在模板下拉框中选择 “{BlankTemplateTitle}”（文件 {Path.GetFileName(targetPath)}），应用并保存为当前桌面配置。",
-        "3. 把 DeskMouse 的 Steam 共存策略设为「仅游戏时礼让（OffOnlyInGame）」：Steam 桌面空闲时由 DeskMouse 接管，进入游戏后立刻礼让、退出游戏 400ms 后收回。",
+        "3. 把 Padhelm 的 Steam 共存策略设为「仅游戏时礼让（OffOnlyInGame）」：Steam 桌面空闲时由 Padhelm 接管，进入游戏后立刻礼让、退出游戏 400ms 后收回。",
         "4. 清零布局禁用全部 group 的输入输出、只保留骨架；本工具只写 controller_base\\templates\\，不会改 413080 的云同步 autosave。"
     };
 

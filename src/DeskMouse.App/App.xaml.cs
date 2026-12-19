@@ -48,7 +48,7 @@ public partial class App : Application
             LogExceptionDetails(ex);
             Program.ShowFatalError(
                 "启动失败",
-                "Steam Controller 桌面鼠启动失败：\n" + ex.Message + "\n\n详细信息已写入 startup.log。");
+                "Padhelm 启动失败：\n" + ex.Message + "\n\n详细信息已写入 startup.log。");
             Exit();
         }
     }

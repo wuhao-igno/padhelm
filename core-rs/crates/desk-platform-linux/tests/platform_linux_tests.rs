@@ -143,7 +143,7 @@ fn evdev_mapping_covers_all_130_virtual_keys() {
 fn steam_log_state_tracks_desktop_bigpicture_osk_and_games() {
     let mut s = SteamLogState::default();
 
-    // 1. 刚进桌面模式：UI mode 7 + controller app 413080 -> 桌面鼠接管
+    // 1. 刚进桌面模式：UI mode 7 + controller app 413080 -> Padhelm 接管
     s.ingest_gameprocess_line("[2026-12-18 19:42:55] Client version: 1797451042");
     s.ingest_gameprocess_line("[2026-12-18 19:42:55] SSGL: UI mode (0->7)");
     s.ingest_controller_line(

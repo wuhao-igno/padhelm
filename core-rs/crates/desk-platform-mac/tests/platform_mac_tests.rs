@@ -115,7 +115,7 @@ fn mouse_drag_selection_prioritizes_left_then_right_then_middle() {
 #[test]
 fn launch_agent_plist_handles_app_bundle_and_raw_daemon_with_xml_escaping() {
     let daemon_auto = LaunchAgentAutoStart::with_agents_dir(
-        Path::new("/Applications/SteamControllerDesk.app/Contents/MacOS/desk-daemon"),
+        Path::new("/Applications/Padhelm.app/Contents/MacOS/desk-daemon"),
         "/tmp/fake-launch-agents",
     )
     .expect("应构造成功");
@@ -136,7 +136,7 @@ fn launch_agent_plist_handles_app_bundle_and_raw_daemon_with_xml_escaping() {
 
 #[test]
 fn sdl3_search_order_prefers_app_frameworks_then_exe_dir_then_homebrew() {
-    let exe_dir = Path::new("/Applications/SteamControllerDesk.app/Contents/MacOS");
+    let exe_dir = Path::new("/Applications/Padhelm.app/Contents/MacOS");
     let cands = build_sdl3_search_candidates(None, Some(exe_dir));
     assert!(cands[0]
         .to_string_lossy()

@@ -457,7 +457,7 @@ fn sync_template_mapped_dry_run_and_atomic_write() {
 
     // 二次覆盖写入 + 自定义文件名 + 自动补 .vdf + 拒绝越权路径
     let mut overwrite_profile = profile.clone();
-    overwrite_profile.template_title = "Steam Controller 桌面鼠标（二次写入）".to_string();
+    overwrite_profile.template_title = "Padhelm 桌面布局（二次写入）".to_string();
     let overwrite = sync_template_to_steam(
         &overwrite_profile,
         false,
@@ -471,7 +471,7 @@ fn sync_template_mapped_dry_run_and_atomic_write() {
         vdf::parse_file(&expected_target)
             .unwrap()
             .get_scalar("title"),
-        Some("Steam Controller 桌面鼠标（二次写入）")
+        Some("Padhelm 桌面布局（二次写入）")
     );
 
     let no_ext = sync_template_to_steam(

@@ -33,10 +33,10 @@ public sealed class SteamSyncProfile
     public const string TritonControllerType = "controller_triton";
 
     /// <summary>默认模板标题（写入 VDF 根节点的 title）。</summary>
-    public const string DefaultTemplateTitle = "Steam Controller 桌面鼠标";
+    public const string DefaultTemplateTitle = "Padhelm 桌面布局";
 
-    /// <summary>清零模板标题（Steam Controller 桌面清零 (DeskMouse 接管)）。</summary>
-    public const string BlankTemplateTitle = "Steam Controller 桌面清零 (DeskMouse 接管)";
+    /// <summary>清零模板标题（Steam Controller 桌面清零 (Padhelm 接管)）。</summary>
+    public const string BlankTemplateTitle = "Steam Controller 桌面清零 (Padhelm 接管)";
 
     /// <summary>Bindings 字典要求的 10 个槽位，顺序固定用于错误提示与结果输出。</summary>
     public static IReadOnlyList<string> BindingInputNames { get; } = Array.AsReadOnly(new[]

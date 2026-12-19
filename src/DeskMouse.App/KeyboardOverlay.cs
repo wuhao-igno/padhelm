@@ -53,7 +53,7 @@ internal sealed class KeyboardOverlay : Forms.Form
     {
         _send = send;
         _repeat.Tick += RepeatBackspace;
-        Text = "桌面鼠 · 浮动键盘";
+        Text = "Padhelm · 浮动键盘";
         FormBorderStyle = Forms.FormBorderStyle.None;
         AutoScaleMode = Forms.AutoScaleMode.None;
         ShowInTaskbar = false;

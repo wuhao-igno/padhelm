@@ -103,7 +103,7 @@ public static class Program
         catch (Exception ex)
         {
             WriteEarlyLog("Application.Start 异常：" + ex);
-            ShowFatalError("启动失败", "Steam Controller 桌面鼠启动失败。\n\n" + ex.Message + "\n\n详细信息见 startup.log。");
+            ShowFatalError("启动失败", "Padhelm 启动失败。\n\n" + ex.Message + "\n\n详细信息见 startup.log。");
         }
         finally
         {

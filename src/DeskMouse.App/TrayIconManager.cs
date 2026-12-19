@@ -100,7 +100,7 @@ public sealed class TrayIconManager : IDisposable
     private readonly Func<bool>? _isTrackpadHapticsEnabled;
     private readonly Action<string>? _log;
 
-    private string _tip = "Steam Controller 桌面鼠 · 正在启动";
+    private string _tip = "Padhelm · 正在启动";
     private bool _iconAdded;
     private bool _subclassed;
     private bool _disposed;

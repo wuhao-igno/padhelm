@@ -176,7 +176,7 @@ impl<R: SchtasksRunner> ScheduledTaskAutoStart<R> {
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
   <RegistrationInfo>\r\n\
-    <Description>开机登录后静默以管理员权限启动 Steam Controller 桌面鼠到系统托盘（免 UAC 弹窗）。</Description>\r\n\
+    <Description>开机登录后静默以管理员权限启动 Padhelm 到系统托盘（免 UAC 弹窗）。</Description>\r\n\
   </RegistrationInfo>\r\n\
   <Triggers>\r\n\
     <LogonTrigger>\r\n\

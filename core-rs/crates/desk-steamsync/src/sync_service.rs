@@ -572,7 +572,7 @@ pub fn inspect_current_desktop_layouts(steam_dir: Option<&Path>) -> SteamDesktop
             };
             warnings.push(format!(
                 "序列号配置集 {} 含 413080 条目{summary}，但缺少对应桌面布局 {DESKTOP_APP_ID}\\{expected_file_name}：\
-Steam 会回退到内置 steamdesktop.vdf（如 X→PageUp、左触控板反向滚轮），与 DeskMouse 产生冲突。",
+Steam 会回退到内置 steamdesktop.vdf（如 X→PageUp、左触控板反向滚轮），与 Padhelm 产生冲突。",
                 scan.file_name
             ));
             continue;
@@ -1967,7 +1967,7 @@ fn build_blank_next_step_guide(target_path: &Path) -> Vec<String> {
         format!(
             "2. 在模板下拉框中选择 “{BLANK_TEMPLATE_TITLE}”（文件 {file_name}），应用并保存为当前桌面配置。"
         ),
-        "3. 把 DeskMouse 的 Steam 共存策略设为「仅游戏时礼让（OffOnlyInGame）」：Steam 桌面空闲时由 DeskMouse 接管，进入游戏后立刻礼让、退出游戏 400ms 后收回。"
+        "3. 把 Padhelm 的 Steam 共存策略设为「仅游戏时礼让（OffOnlyInGame）」：Steam 桌面空闲时由 Padhelm 接管，进入游戏后立刻礼让、退出游戏 400ms 后收回。"
             .to_string(),
         "4. 清零布局禁用全部 group 的输入输出、只保留骨架；本工具只写 controller_base\\templates\\，不会改 413080 的云同步 autosave。"
             .to_string(),

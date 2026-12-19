@@ -2,9 +2,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!--
-    Steam Controller 桌面鼠 v2.4.1 的 MSI 定义（WiX 5，v4/v5 schema）。
+    Padhelm v2.4.2 的 MSI 定义（WiX 5，v4/v5 schema）。
 
-    v2.4.1 架构说明：
+    v2.4.2 架构说明：
       DeskMouse.exe 为零 FFI WinUI 3 薄原生壳，由原生 Rust 核心 desk-daemon.exe 统一承担
       125Hz 守护引擎与 Agent CLI 职责（已移除旧版 DeskMouse.Cli.exe / DeskMouse.Core.dll /
       DeskMouse.SteamSync.dll）。
@@ -24,9 +24,9 @@
       主升级（UPGRADINGPRODUCTCODE 已定义）时不删除，避免新版本的注册被旧版卸载回退。
   -->
   <Package
-      Name="Steam Controller 桌面鼠"
+      Name="Padhelm"
       Manufacturer="wuhao-igno"
-      Version="2.4.1"
+      Version="2.4.2"
       Language="2052"
       Codepage="936"
       UpgradeCode="1D6CDDD7-00F8-4287-A61E-7653820EBC2E"
@@ -34,10 +34,12 @@
       Compressed="yes">
 
     <MajorUpgrade AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="已安装更高版本的 Steam Controller 桌面鼠，请先卸载旧版本。" />
+                  DowngradeErrorMessage="已安装更高版本的 Padhelm，请先卸载旧版本。" />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Padhelm.ico" SourceFile="..\src\DeskMouse.App\Assets\DeskMouse.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Padhelm.ico" />
 
-    <Feature Id="MainFeature" Title="Steam Controller 桌面鼠" Level="1">
+    <Feature Id="MainFeature" Title="Padhelm" Level="1">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
@@ -82,7 +84,7 @@
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="AppStartMenuFolder" Name="Steam Controller 桌面鼠" />
+      <Directory Id="AppStartMenuFolder" Name="Padhelm" />
     </StandardDirectory>
   </Fragment>
 
@@ -103,8 +105,8 @@
         -->
         <Shortcut
             Id="AppShortcut"
-            Name="Steam Controller 桌面鼠"
-            Description="Steam Controller（2026）桌面鼠标、键盘与语音唤醒映射"
+            Name="Padhelm"
+            Description="用 Steam Controller 操作桌面、打字和使用快捷轮盘"
             Target="[INSTALLFOLDER]DeskMouse.exe"
             WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />

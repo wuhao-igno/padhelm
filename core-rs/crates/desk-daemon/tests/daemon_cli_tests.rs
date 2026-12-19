@@ -191,7 +191,7 @@ fn cli_schema_reports_desk_daemon_v2_and_control_protocol() {
     assert_eq!(v["tool"], TOOL_NAME);
     assert_eq!(v["version"], TOOL_VERSION);
     assert_eq!(v["tool"], "desk-daemon");
-    assert_eq!(v["version"], "2.4.1");
+    assert_eq!(v["version"], "2.4.2");
     assert!(v["configFieldNames"].as_array().unwrap().len() >= 10);
     assert!(v["commands"]
         .as_array()
@@ -202,7 +202,7 @@ fn cli_schema_reports_desk_daemon_v2_and_control_protocol() {
 
     let (v_code, v_out, _) = run_cli(&env, &["--version"]);
     assert_eq!(v_code, 0);
-    assert!(v_out.contains("desk-daemon 2.4.1"));
+    assert!(v_out.contains("desk-daemon 2.4.2"));
 
     let (h_code, h_out, _) = run_cli(&env, &["--help"]);
     assert_eq!(h_code, 0);
@@ -703,13 +703,13 @@ fn control_protocol_parses_commands_and_serializes_events_and_radial_host() {
     assert!(parse_control_command_line(r#"{"cmd":"keyboard","session":1,"revision":1,"action":{"text":"abc"}}"#).is_err());
     let ready_json = serialize_control_event(&ControlEvent::Ready {
         pid: 42,
-        version: "2.4.1".to_string(),
+        version: "2.4.2".to_string(),
     })
     .unwrap();
     let ready_v = parse_json(&ready_json);
     assert_eq!(ready_v["event"], "ready");
     assert_eq!(ready_v["pid"], 42);
-    assert_eq!(ready_v["version"], "2.4.1");
+    assert_eq!(ready_v["version"], "2.4.2");
 
     let status_json = serialize_control_event(&ControlEvent::Status {
         status: RuntimeStatus::default(),

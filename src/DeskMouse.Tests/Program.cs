@@ -1400,7 +1400,7 @@ internal static class Program
 
         steamRunning = true;
         Equal(SteamState.SteamIdle, watcher.Poll(), "Steam 运行但未进游戏 → SteamIdle");
-        Assert(!watcher.ShouldYield, "OffOnlyInGame 的 SteamIdle 仍由 DeskMouse 接管（不礼让）");
+        Assert(!watcher.ShouldYield, "OffOnlyInGame 的 SteamIdle 仍由 Padhelm 接管（不礼让）");
 
         gameRunning = true;
         Equal(SteamState.InGame, watcher.Poll(), "RunningAppID 生效 → InGame");

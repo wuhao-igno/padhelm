@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Steam Controller 桌面鼠 macOS 一键构建与 .app Bundle 组装脚本
+# Padhelm macOS 一键构建与 .app Bundle 组装脚本
 #
 # 用法：
 #   ./scripts/build-mac.sh
@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CORE_RS="${REPO_ROOT}/core-rs"
 UI_MAC="${REPO_ROOT}/ui-mac"
 DIST_DIR="${REPO_ROOT}/dist/mac"
-APP_BUNDLE="${DIST_DIR}/SteamControllerDesk.app"
+APP_BUNDLE="${DIST_DIR}/Padhelm.app"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "错误：scripts/build-mac.sh 必须在 macOS 上运行。" >&2
@@ -39,11 +39,12 @@ swift build -c release
 SWIFT_BIN="$(swift build -c release --show-bin-path)/DeskMouseMac"
 ls -lh "${SWIFT_BIN}"
 
-echo "================ [3/4] 组装 SteamControllerDesk.app Bundle ================"
+echo "================ [3/4] 组装 Padhelm.app Bundle ================"
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Frameworks" "${APP_BUNDLE}/Contents/Resources"
 
 cp "${UI_MAC}/Resources/Info.plist.template" "${APP_BUNDLE}/Contents/Info.plist"
+cp "${UI_MAC}/Resources/Padhelm.icns" "${APP_BUNDLE}/Contents/Resources/Padhelm.icns"
 cp "${SWIFT_BIN}" "${APP_BUNDLE}/Contents/MacOS/DeskMouseMac"
 cp "${DAEMON_BIN}" "${APP_BUNDLE}/Contents/MacOS/desk-daemon"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/DeskMouseMac" "${APP_BUNDLE}/Contents/MacOS/desk-daemon"

@@ -23,9 +23,9 @@ pub enum ControlCommand {
         #[serde(default)]
         foreground: i64,
     },
-    /// 暂停桌面鼠标输入注入。
+    /// 暂停桌面输入。
     Pause,
-    /// 恢复桌面鼠标输入注入。
+    /// 恢复桌面输入。
     Resume,
     /// 立即重新加载 `config.json`。
     Reload,

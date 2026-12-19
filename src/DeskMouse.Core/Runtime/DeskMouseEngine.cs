@@ -7,7 +7,7 @@ using DeskMouse.Core.Input.Vhf;
 namespace DeskMouse.Core.Runtime;
 
 /// <summary>
-/// 桌面鼠核心引擎：后台轮询线程（默认 8ms ≈ 125Hz）协调
+/// Padhelm 核心引擎：后台轮询线程（默认 8ms ≈ 125Hz）协调
 /// <see cref="SteamWatcher"/>、<see cref="IControllerBackend"/>、<see cref="InputMapper"/>、
 /// <see cref="IInputInjector"/>、<see cref="ConfigStore"/> 与 <see cref="RuntimeStatusStore"/>。
 /// <para>生命周期：<see cref="Start"/> →（可选 Pause/Resume、NotifyPowerSuspend/NotifyPowerResume、
