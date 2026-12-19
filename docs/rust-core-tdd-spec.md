@@ -1,54 +1,68 @@
-# DeskMouse Rust 核心重构 TDD 行为回归契约（v2.0.0）
+# Rust 核心与回归测试
 
-本文档汇总我们在 Windows 真机多轮联调中确认过的**全部核心行为与已修复 Bug 回归红线**，作为 `core-rs/` TDD 开发的强制验收基线。所有 Rust 单元测试（`cargo test`）必须逐条覆盖，绝不允许行为回退。
+以按 View 为例，平台后端把按键报告交给 [InputMapper](../core-rs/crates/desk-core/src/input/mapper.rs)，[键盘状态机](../core-rs/crates/desk-core/src/input/keyboard.rs)决定显示哪些键。Windows 托盘程序收到布局后画出浮层，把用户点击的键号传回守护进程。下一次调整键位时，应先改 Rust 中的布局和测试，再检查各端显示是否正确。
 
-## 1. 配置模型与无损迁移（`desk-core::config`）
-- 与现有 `%LOCALAPPDATA%\SteamControllerDesk\config.json` **100% 字节/字段兼容**（JSON camelCase）：
-  - `schemaVersion` 当前为 `3`，支持 `v1 → v2 → v3` 链式无损迁移，绝不重置用户已调好的灵敏度、自然滚动、Steam 模式与自定义键位。
-  - `v2 → v3` 迁移：仅在 `leftTriggerHold` 为空或未启用且 `bindings` 为空时，自动启用并补齐默认 `East -> Key: Backspace`、`South -> Key: Space`；若用户已自定义 `leftTriggerHold` 则原样保留。
-  - 默认键位（12 条基础 + 2 条 LT 组合）：`R1=Left`、`L1=Right`、`Y=Middle`、`A=Return`、`B=Escape`、`X=RightControl`、方向键、`RightTrackpadClick=Left`、`View=SystemAction: ToggleTouchKeyboard`（默认不绑定 `LeftTrackpadClick`）；`LeftTriggerHold` 默认启用：`East=Backspace`、`South=Space`。
-  - 坏 JSON 自动备份并回退默认；非法键名或 `schemaVersion > 3` 拒绝；原子写入（同目录临时文件 + 替换）。
+## 从哪里开始改
 
-## 2. 右触摸板鼠标与点击防误拖（`desk-core::input::mapper`）
-- **首次防跳**：`Down: false -> true` 当帧只记录基准点，不输出位移。
-- **亚像素累积 + 死区**：`mouseDeadzone`（默认 `0.0005`）内忽略但不推进基准，跨过死区后亚像素小数部分保留累积。
-- **18px 点击防误拖锁（关键回归！）**：按下**任意鼠标按键**（`Left` / `Right` / `Middle`，即 `R1`、`RightTrackpadClick`、`L1`、`Y`）瞬间冻结光标位移，累计位移 `< 18px` 保持原地干脆单击/弹右键菜单；`>= 18px` 视为有意拖拽，解除锁定并平滑补发累积位移。
-- **右板 LRA 触觉**：累计归一化欧氏位移 `>= 0.045` 且距上次脉冲 `>= 18ms` 触发右侧 `TICK`。
+| 任务 | 代码入口 |
+|---|---|
+| 改按键、压力、组合键、轮盘和配置迁移 | [desk-core](../core-rs/crates/desk-core/src) |
+| 读写 Steam 桌面模板，检查实际生效的布局 | [desk-steamsync](../core-rs/crates/desk-steamsync/src) |
+| 管理进程、命令行、状态文件与[控制协议](cli-and-protocol.md) | [desk-daemon](../core-rs/crates/desk-daemon/src) |
+| 读取硬件、检查权限、向系统发送输入 | [Windows](../core-rs/crates/desk-platform-win/src)、[macOS](../core-rs/crates/desk-platform-mac/src)、[Linux](../core-rs/crates/desk-platform-linux/src) |
+| 调整窗口、主题、坐标转换与焦点 | [WinUI 托盘程序](../src/DeskMouse.App)、[SwiftUI 菜单栏应用](../ui-mac/Sources/DeskMouseMac) |
 
-## 3. 左触摸板 2D 滚轮与 `LeftPadClickGate`（`desk-core::input::mapper` / `left_pad_gate`）
-- **1.5× 主轴锁定（关键回归！防 WinUI 3 抽搐）**：`|dy| >= |dx| * 1.5` 清零 `dx`；`|dx| >= |dy| * 1.5` 清零 `dy`。
-- **可切换自然/传统滚动**：支持独立开关 `invertVerticalScroll` 与 `invertHorizontalScroll`。
-- **`LeftPadClickGate` 防误触与防误吞（关键回归！）**：
-  - 手指落板微抖（`0.01~0.03`）**绝不能**触发 120ms 滚动保护窗；
-  - 仅在真正产出滚轮刻度或相对防误触原点位移 `>= 0.06` 时才激活 `120ms` 保护窗；
-  - `75ms` 最小按压间隔防弹跳；被接受按压期间暂停滚轮输出，抬起后清空滚轮余量。
+桌面界面通过标准输入输出与 `desk-daemon` 通信，Steam Deck 直接运行守护进程。新增共享行为应遵循[开发约定](../AGENTS.md)。旧的 [C# CLI](../src/DeskMouse.Cli/README.md) 及关联项目用于离线对照测试。
 
-## 4. Force Touch 触觉与 Triton 报文协议（`desk-core::input::haptics` / `lizard`）
-- `0x82` 4 字节触觉帧：`[0x82, side (0=Left, 1=Right), cmd (1=TICK, 2=CLICK_STRONG), gain_db (i8)]`。
-- **`HapticPendingSlots` 优先级**：`CLICK_STRONG (0x02)` 优先级高于 `TICK (0x01)`，绝不能被下一帧滑行 `TICK` 覆盖。
-- **0 秒 Lizard Mode 安全恢复红线**：64 字节帧 `[0x01, 0x85, 0...]` + `[0x01, 0x8E, 0...]` **仅允许**在 `PauseOrSuspend` 或 `ProcessExit` 且 `SteamState == NoSteam` 时发送；`YieldToSteam`（含进游戏交权）**绝对禁止发送**。
+## 离线测试
 
-## 5. LT 左扳机修饰层与 R2 8 扇区轮盘（`desk-core::input::mapper` / `radial`）
-- **LT 修饰层**：模拟轴迟滞（`enter >= 0.65`, `exit <= 0.45`），默认 `LT+B=Backspace`、`LT+A=Space`，`fallthroughToBase = true`。
-- **切层防卡键状态机**：任意层切换先释放旧层全部已按住动作，重播种 `_lastButtons` 与 `_suppressedUntilRelease`，确保跨层按住的物理键绝不卡键、松开 LT 后绝不误触发基础层。
-- **R2 8 扇区轮盘**：`enter >= 0.65` / `exit <= 0.45`，0=正上顺时针 0..7，`atan2(x, -y)` + wrap `[-180, 180)` 角度迟滞 `±6°`（覆盖 7↔0 边界），中心死区 `0.35` / 退出 `0.30` 迟滞，`SessionId` 单调递增，优先级高于 LT 层。
+在 Windows 仓库根目录运行 `pwsh -File .\scripts\build.ps1` 可检查 Rust 和 .NET 两部分。只测 Rust 时，在 `core-rs/` 执行以下命令。
 
-## 6. VHF 复合虚拟 HID 与无缝降级（`desk-core::input::vhf`）
-- 与 `native/DeskMouse.VhfHid/DeskMouseVhfHid.h` 字节级一致：
-  - GUID `{7A4D8B92-3E1F-4C6A-9D52-8B1E4F7C2A10}`，4 个 IOCTL（`0x00226004` / `0x0022A008` / `0x0022A00C` / `0x0022A010`）；
-  - 9 字节 Boot 键盘帧（`ReportId=0x01`，`RightControl -> 0x10`、`Backspace -> 0x2A`、`Space -> 0x2C`，6KRO）；
-  - 8 字节相对鼠标 + 2D 滚轮帧（`ReportId=0x02`，`int16` X/Y 小端，`int8` VWheel/HWheel 刻度 `±1`）。
-- **`CompositeInputInjector` 防跨后端粘键**：驱动就绪走 VHF（穿透豆包 `LLKHF_INJECTED=0` 与 UAC 安全桌面）；故障时若有按住的键，延迟降级至全部松开后再切回 Win32，绝不向 Win32 发孤立 up；`ToggleTouchKeyboard` 始终走 Win32；空闲期节流热恢复。
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
-## 7. Steam 共存、VDF 清零与序列号巡检（`desk-core::coexistence` / `desk-steamsync`）
-- **`SteamWatcher`**：
-  - `OffWhileSteam`（退出 6 秒去抖）、`OffOnlyInGame`（退游戏 400ms 恢复去抖）、`Manual`；
-  - `InGame` **只信 `RunningAppID != 0`**，绝不回退扫描残留 `Apps\*\Running`（历史假阳性 Bug！）；
-  - SDL3 物理手柄 PID 白名单（`0x1102/0x1142/0x1302/0x1303/0x1304/0x1305`），显式排除 `0x11FF` / `Steam Virtual Gamepad`。
-- **`desk-steamsync`**：
-  - 保留重复键顺序的 KV1 `VdfParser` 往返一致；
-  - `Mapped` 模式（`controller_triton_desk_mouse.vdf`）与 `BlankPassthrough` 模式（全部 27 个 group 置 `mode="disabled"`，删除 `inputs/settings/gameactions`，全树 0 个 `binding` 与输出 token，输出 `controller_triton_desk_mouse_blank.vdf`）；
-  - **序列号布局巡检（关键回归！）**：检测 `configset_<serial>.vdf` 的 `413080` 条目，校验 `413080\<serial>.vdf` 是否存在（防止 Steam 静默回退 `steamdesktop.vdf` 导致 `X=PAGE_UP` 与反向滚动抽风！）。
+在 Mac 上按平台选择包。Linux 命令见 [Steam Deck 构建步骤](steam-deck.md)。
 
-## 8. WinUI 3 薄壳桥接（`desk-platform-win` / `desk-daemon` / `DeskMouse.App`）
-- WinUI 3 零 FFI 桥接：`DeskMouse.exe`（WinUI 3 高权限托盘应用）托管内置 `desk-daemon.exe daemon` 子进程，通过 `config.json` + `runtime-status.json` + `desk-daemon.exe <子命令> --json` 通信，完全兼容既有 CLI JSON 协议与 WiX 5 MSI 静默升级路径。
+```bash
+cargo clippy -p desk-core -p desk-steamsync -p desk-platform-mac -p desk-daemon --all-targets -- -D warnings
+cargo test -p desk-core -p desk-steamsync -p desk-platform-mac -p desk-daemon
+```
+
+## 改动后要检查什么
+
+- [配置](../core-rs/crates/desk-core/tests/config_tests.rs)要覆盖旧版迁移、显式禁用的键和损坏文件恢复。只有旧配置的 LT 层未启用且绑定为空时，才补默认组合键。
+- [输入映射](../core-rs/crates/desk-core/tests/input_tests.rs)要验证首次触摸不跳动，单击后位移累计达到 18 像素才拖动。右板滑动累计约 0.045 个归一化单位且间隔至少 18 毫秒才反馈一次。左板以 1.5 倍主轴比例过滤斜滑，滚轮反馈间隔至少 25 毫秒。
+- 给左板按压绑定动作后，实际滚动或位移达到 0.06 才启动 120 毫秒的误按保护。按压去抖为 75 毫秒。接受按压后暂停滚动，松手清空余量。
+- 测 LT 和 RT 时，在按住其他键的情况下切层。旧层按键应释放，仍按住的物理键不能触发第二次。RT 优先于 LT，测试右摇杆经过 7 和 0 号扇区的交界、回中、空位、断连和暂停。截图动作要等浮层隐藏后再发送。
+- [键盘](keyboard-port.md)的按压阈值为 8%，保持按下直到压力低于 3.5% 或抬手。实体点击与压力信号重叠时只触发一次。测旧会话点击、界面未就绪、重载、失焦和退格停删。右板压力合并和退格计时目前仍有 Windows 专用代码。
+- [输入后端](../core-rs/crates/desk-core/tests/vhf_tests.rs)故障时，按住的鼠标键和键盘键都要释放，再换到另一个后端。驱动的报告格式见[驱动说明](../native/DeskMouse.VhfHid/README.md)。
+- [Steam 共存](../core-rs/crates/desk-core/tests/coexistence_runtime_tests.rs)要分别测试退出游戏和完全退出 Steam，对应的恢复等待时间为 400 毫秒和 6 秒。[模板测试](../core-rs/crates/desk-steamsync/tests/steamsync_integration.rs)应保留 KV1 重复键顺序，检查清空布局、Deck 的 View 例外和序列号布局缺失。
+- [命令行测试](../core-rs/crates/desk-daemon/tests/daemon_cli_tests.rs)要验证 JSON、退出码、配置隔离和控制指令。窗口焦点、输入法和硬件手感还需要[真机检查](computer-use-handoff.md)。
+
+## 手柄协议备忘
+
+### 物理手柄白名单
+
+仅接收 Valve 物理手柄 PID：`0x1102`、`0x1142`、`0x1302`（Triton 有线）、`0x1303`（Triton BLE）、`0x1304`（Triton Puck 接收器）、`0x1305`（Nereid），以及 Linux 端的 Steam Deck Neptune（`28DE:1205`）。显式排除 `0x11FF` 与名称含 `Steam Virtual Gamepad` 的虚拟手柄。
+
+### 触控板 LRA 触觉协议
+
+所有触觉写入均在独立后台线程执行，通过 `HapticPendingSlots` 按优先级（`ClickStrong > RadialSelection > Tick`）合并，同种类仅保留最新一条，避免阻塞 125 Hz 输入轮询。打不开句柄或写失败均静默降级。
+
+- **Triton `0x82 HAPTIC_COMMAND`（4 字节短输出报告，Windows / macOS 使用）**：
+  - `[0] = 0x82`、`[1] = side`（`0=左`、`1=右`、`2=双侧`）、`[2] = command`（`0=停`、`1=轻 tick`、`2=CLICK_STRONG`）、`[3] = gain_db`（有符号 `i8`：`Low=-6`、`Medium=-3`、`High=0`）。
+  - 寻址：取 `SDL_GetGamepadPath` 的精确 usage `0xFF00/0x0001` 路径共享打开。写入按 `written >= report.len()` 判成功（Windows HIDAPI 补齐返回 `64`，macOS 返回实际字节数 `4`）。
+  - 辅助打包保留 `0x81 HAPTIC_PULSE`（8 字节），注意其 `side` 与 `0x82` 相反（`0=右`、`1=左`），生产代码不发送 `0x81`。
+- **Steam Deck Neptune `0xEA ID_TRIGGER_HAPTIC_CMD`（65 字节 `HIDIOCSFEATURE`）**：
+  - `[0]=0x00`、`[1]=0xEA`、`[2]=19`、`[3]=side`（`1=左`、`2=右`、`3=双侧`，与 Triton 不同）、`[4]=cmd`（`1=TICK`、`2=CLICK`）、`[5]=0`、`[6]=gain_db (i8)`。
+
+### Steam Deck Neptune 输入报告（Linux）
+
+- 共享只读打开 `/dev/hidrawX` 被动消费 64 字节 `0x09`（`ID_CONTROLLER_DECK_STATE`）报告（头字节 `0x01, 0x00, 0x09`），桌面模式与 Steam 共存时不抢占设备。仅在无 Steam 运行且持续收不到报文时发 `0x81` 关闭 Lizard Mode 并定时重发以维持该状态。
+
+### 恢复 Triton 固件的默认映射
+
+- 恢复帧为两条 64 字节特征报告：`[0x01, 0x85, 0…]`（`ID_SET_DEFAULT_DIGITAL_MAPPINGS`）与 `[0x01, 0x8E, 0…]`（`ID_LOAD_DEFAULT_SETTINGS`）。
+- 仅当释放原因为 `PauseOrSuspend` 或 `ProcessExit` **且** `SteamState == NoSteam` 时才允许发送。`YieldToSteam`（含进入游戏交权）与 `DisconnectOrError` 时禁止发送。

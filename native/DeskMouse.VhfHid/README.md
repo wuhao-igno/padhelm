@@ -1,11 +1,8 @@
-# DeskMouse.VhfHid（UMDF 2.x + VHF 复合虚拟 HID 驱动）
+# Windows 可选虚拟 HID 驱动
 
-本目录包含 `DeskMouse v1.3.0`（Phase B）自研的 Windows 用户态虚拟 HID 驱动源码。该驱动基于 **UMDF 2.x** 与 Windows 收件箱自带的 **Virtual HID Framework (`Vhf.sys` / `VhfUm.dll`)**，**不自带任何 `.sys` 内核文件**，无需开启 `TESTSIGNING`，仅需代码签名证书（或本机自签证书信任到 `LocalMachine\Root` + `LocalMachine\TrustedPublisher`）即可加载。
+Padhelm 在没有驱动时通过 `Win32SendInput` 发送键鼠事件。只有遇到输入兼容问题或开发驱动时才需要本目录。驱动使用 UMDF 2.x 和 Windows 自带的 Virtual HID Framework，安装包中没有自带的内核 `.sys` 文件。
 
-## 为什么需要它
-
-- 绕过输入法（如豆包 TSF `ITfKeyEventSink`）对 `SendInput` 注入标志 `LLKHF_INJECTED`（`0x10`）的过滤：VHF 上报的键盘报告经 `vhf.sys → hidclass.sys → kbdhid.sys` 进入系统输入栈，低级键盘钩子 `WH_KEYBOARD_LL` 看到的 `flags` 不含 `LLKHF_INJECTED`。
-- 穿透 UAC 安全桌面与高权限窗口：虚拟 HID 鼠标与键盘位于内核 HID 栈之下，不依赖进程令牌 UIPI 隔离。
+以下操作从仓库根目录执行。编译、签名、安装和卸载是独立步骤。安装会改动系统设备和证书信任，请先阅读下方说明。
 
 ## 文件清单
 
@@ -18,13 +15,13 @@
 
 ## 复合 HID 报告结构
 
-1. **TLC 1 (`Report ID = 0x01`) — Boot 兼容键盘**（总长 9 字节）：
+1. **TLC 1（`Report ID = 0x01`）— Boot 兼容键盘**（总长 9 字节）：
    - Byte 0：`0x01`（Report ID）
    - Byte 1：8-bit 修饰键位图（`0x01=LeftControl`、`0x02=LeftShift`、`0x04=LeftAlt`、`0x08=LeftGui`、`0x10=RightControl`、`0x20=RightShift`、`0x40=RightAlt`、`0x80=RightGui`）
    - Byte 2：保留字节（`0x00`）
    - Byte 3..8：6 字节按键数组（`Usage Page 0x07`, `0x00..0xE7`，6KRO）
    - 附带 1 字节 LED 输出报告（Num/Caps/Scroll/Compose/Kana + 3-bit padding），驱动在 `EvtVhfAsyncOperationWriteReport` 中直接以 `STATUS_SUCCESS` 完成。
-2. **TLC 2 (`Report ID = 0x02`) — 相对鼠标 + 2D 滚轮**（总长 8 字节）：
+2. **TLC 2（`Report ID = 0x02`）— 相对鼠标 + 2D 滚轮**（总长 8 字节）：
    - Byte 0：`0x02`（Report ID）
    - Byte 1：5-bit 按键位图（`Left/Right/Middle/X1/X2`）+ 3-bit padding
    - Byte 2..3：相对 X 位移（`int16` 小端，`-32767..32767`）
@@ -37,41 +34,56 @@
 - 设备接口 GUID：`{7A4D8B92-3E1F-4C6A-9D52-8B1E4F7C2A10}`
 - 访问控制 SDDL：`D:P(A;;GA;;;SY)(A;;GA;;;BA)`（仅 `SYSTEM` 与 `Administrators` 可打开，普通低/中权限进程无法打开或注入按键）
 - IOCTL（全部为 `METHOD_BUFFERED`）：
-  - `IOCTL_DESKMOUSE_VHF_GET_VERSION` (`0x00226004`)
-  - `IOCTL_DESKMOUSE_VHF_SUBMIT_KEYBOARD` (`0x0022A008`) — 严格校验输入长度 = 9 且 `buf[0] == 0x01`
-  - `IOCTL_DESKMOUSE_VHF_SUBMIT_MOUSE` (`0x0022A00C`) — 严格校验输入长度 = 8 且 `buf[0] == 0x02`
-  - `IOCTL_DESKMOUSE_VHF_RELEASE_ALL` (`0x0022A010`) — 下发全零键盘报告 + 全零鼠标报告
-- **防粘键看门狗**：在 `EvtFileCleanup`、`EvtFileClose` 与 `EvtDeviceD0Exit` 中自动发送全零键盘与全零鼠标报告；即使客户端进程被 `taskkill /F` 强杀，也会立即松开全部按住的键。
+  - `IOCTL_DESKMOUSE_VHF_GET_VERSION`（`0x00226004`）
+  - `IOCTL_DESKMOUSE_VHF_SUBMIT_KEYBOARD`（`0x0022A008`）— 校验输入长度 = 9 且 `buf[0] == 0x01`
+  - `IOCTL_DESKMOUSE_VHF_SUBMIT_MOUSE`（`0x0022A00C`）— 校验输入长度 = 8 且 `buf[0] == 0x02`
+  - `IOCTL_DESKMOUSE_VHF_RELEASE_ALL`（`0x0022A010`）— 下发全零键盘报告 + 全零鼠标报告
+- **防粘键看门狗**：在 `EvtFileCleanup`、`EvtFileClose` 与 `EvtDeviceD0Exit` 中自动发送全零键盘与全零鼠标报告。即使客户端进程被强杀，也会立即松开全部按住的键。
 
-## WDK 依赖与本地构建
+## 本地编译与签名
 
-构建脚本位于仓库根目录的 `scripts\build-vhf-driver.ps1`：
-
-- 自动定位 VS 2022 BuildTools `vcvars64.bat` 与 Windows 11 SDK `10.0.26100.0`；
-- 自动下载并缓存官方 NuGet 包 `Microsoft.Windows.WDK.x64`（`10.0.26100.6584`）到 `native\.wdk\`（已被 `.gitignore` 忽略，绝不入库）；
-- 编译产出 `native\DeskMouse.VhfHid\out\x64\DeskMouseVhfHid.dll`，复制 `DeskMouseVhfHid.inf`，运行 `InfVerif.exe` 校验 INF，并调用 `Inf2Cat.exe` 生成 `deskmousevhfhid.cat`；
-- 可选 `-Sign` 开关：使用本机代码签名证书（`CN=DeskMouse Local VHF Driver`）签名 `.dll` 与 `.cat` 并导出公钥 `.cer`（不自动修改 `LocalMachine\Root`，私钥绝不入库）。
+环境要求：Visual Studio 2022 BuildTools（MSVC x64）与 Windows 11 SDK `10.0.26100.0`。构建脚本 `scripts\build-vhf-driver.ps1` 会在首次运行时下载并缓存官方 NuGet 包 `Microsoft.Windows.WDK.x64` 到被 `.gitignore` 忽略的 `native\.wdk\`。
 
 ```powershell
-# 仅编译 + 生成 .cat（不改本机证书库、不安装驱动）
+# 仅编译驱动并校验 INF / 生成 .cat（不改本机证书库、不安装驱动）
 pwsh -File .\scripts\build-vhf-driver.ps1
 
-# 编译并签名（将公钥导出到 out\x64\DeskMouseVhfHid.cer，私钥保留在当前用户证书库）
+# 编译并用本机代码签名证书（CN=DeskMouse Local VHF Driver）签名。
+# 公钥导出到 native\DeskMouse.VhfHid\out\x64\DeskMouseVhfHid.cer，私钥留在 CurrentUser\My，不自动改 LocalMachine\Root
 pwsh -File .\scripts\build-vhf-driver.ps1 -Sign
 ```
 
-## 安装与卸载（由 DeskMouse.VhfSetup.exe 完成，需管理员权限）
+## 查询和管理驱动
+
+先在仓库根目录运行 `pwsh -File .\scripts\build.ps1` 编译管理工具。下方命令共用变量 `$setup`，请在同一管理员 PowerShell 窗口内逐步执行。`status` 只查询状态，`install` 会写入驱动存储，并把指定证书加入本机信任列表。
 
 ```powershell
-# 查询当前驱动、设备与证书状态
-.\DeskMouse.VhfSetup.exe status --json
+$setup = '.\src\DeskMouse.VhfSetup\bin\x64\Release\net8.0-windows10.0.19041.0\DeskMouse.VhfSetup.exe'
 
-# 安装驱动包并创建 ROOT\DESKMOUSE_VHF_HID 设备节点
-.\DeskMouse.VhfSetup.exe install --driver-dir .\native\DeskMouse.VhfHid\out\x64 --cert .\native\DeskMouse.VhfHid\out\x64\DeskMouseVhfHid.cer
+# 只读查询驱动、设备节点与证书状态
+& $setup status --json
+```
 
-# 验证 WH_KEYBOARD_LL（断言 VHF LLKHF_INJECTED == 0 vs SendInput == 0x10）与鼠标报告
-.\DeskMouse.VhfSetup.exe verify-probe --json
+### 安装
 
-# 完全卸载设备节点、驱动包与本工具自签证书
-.\DeskMouse.VhfSetup.exe uninstall
+确认驱动和证书来源后，在管理员终端中执行。安装会创建设备节点 `ROOT\DESKMOUSE_VHF_HID`。
+
+```powershell
+& $setup install --driver-dir .\native\DeskMouse.VhfHid\out\x64 --cert .\native\DeskMouse.VhfHid\out\x64\DeskMouseVhfHid.cer --json
+```
+
+### 验证
+
+探针会发送测试输入，先关闭敏感窗口并将焦点放在空白测试文档上。
+
+```powershell
+& $setup verify-probe --json
+```
+
+### 卸载
+
+退出托盘程序后执行。卸载会移除设备节点、驱动包和匹配的本地驱动证书。
+
+```powershell
+& $setup uninstall --json
 ```
