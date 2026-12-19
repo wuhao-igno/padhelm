@@ -332,6 +332,17 @@ where
         self.steam_watcher.set_manual_yield(yield_flag);
     }
 
+    /// 界面事件与输入注入始终在引擎线程串行处理。
+    pub fn keyboard_mut(&mut self) -> Option<&mut crate::input::keyboard::Keyboard> {
+        self.mapper.as_mut().map(|mapper| &mut mapper.keyboard)
+    }
+
+    pub fn keyboard_command(&mut self, session: u64, revision: u32, action: crate::input::keyboard::KeyboardAction) {
+        if let Some(mapper) = &mut self.mapper {
+            mapper.keyboard_command(session, revision, action, &mut self.injector);
+        }
+    }
+
     /// 推进一个轮询周期（由宿主的 8ms 循环或离线集成测试直接调用）。
     pub fn tick(&mut self) {
         if !self.running {

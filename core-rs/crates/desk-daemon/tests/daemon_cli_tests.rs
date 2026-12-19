@@ -694,6 +694,13 @@ fn control_protocol_parses_commands_and_serializes_events_and_radial_host() {
     );
     assert!(parse_control_command_line(r#"{"cmd":"unknown"}"#).is_err());
 
+    assert_eq!(
+        parse_control_command_line(r#"{"cmd":"keyboard","session":2,"revision":4,"action":{"key":20},"foreground":32}"#).unwrap(),
+        ControlCommand::Keyboard {
+            session: 2, revision: 4, action: desk_core::input::keyboard::KeyboardAction::Key(20), foreground: 32,
+        }
+    );
+    assert!(parse_control_command_line(r#"{"cmd":"keyboard","session":1,"revision":1,"action":{"text":"abc"}}"#).is_err());
     let ready_json = serialize_control_event(&ControlEvent::Ready {
         pid: 42,
         version: "2.0.0".to_string(),

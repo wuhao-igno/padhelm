@@ -14,6 +14,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum ControlCommand {
+    /// 仅支持自制键盘的桌面界面会主动声明能力。
+    KeyboardEnable,
+    Keyboard {
+        session: u64,
+        revision: u32,
+        action: desk_core::input::keyboard::KeyboardAction,
+        #[serde(default)]
+        foreground: i64,
+    },
     /// 暂停桌面鼠标输入注入。
     Pause,
     /// 恢复桌面鼠标输入注入。
@@ -57,6 +66,7 @@ pub enum LogLevel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum ControlEvent {
+    Keyboard { state: desk_core::input::keyboard::KeyboardEvent },
     /// 守护进程初始化就绪。
     Ready { pid: u32, version: String },
     /// 运行时状态变化或心跳。

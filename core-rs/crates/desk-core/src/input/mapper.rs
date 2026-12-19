@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::{AppConfig, KeyCombo};
+use super::keyboard::Keyboard;
 use crate::input::{
     ActionBindingCompat, ControllerButton, ControllerButtonCatalog, ControllerState,
     IHapticFeedback, IInputInjector, IRadialMenuHost, LeftPadClickGate, MouseButtonKind,
@@ -15,6 +16,7 @@ use crate::input::{
 
 /// 纯逻辑输入映射状态机（不依赖 OS / SDL，可完全离线确定性单测）。
 pub struct InputMapper {
+    pub keyboard: Keyboard,
     bindings: HashMap<ControllerButton, ActionBindingCompat>,
     left_layer_bindings: HashMap<ControllerButton, ActionBindingCompat>,
     action_refs: HashMap<ActionBindingCompat, usize>,
@@ -101,6 +103,7 @@ impl InputMapper {
         );
 
         let mut mapper = Self {
+            keyboard: Keyboard::default(),
             bindings: HashMap::new(),
             left_layer_bindings: HashMap::new(),
             action_refs: HashMap::new(),
@@ -151,6 +154,7 @@ impl InputMapper {
             || !self.held_key_refs.is_empty()
             || !self.left_layer_held_modifiers.is_empty()
             || self.radial_menu.is_open()
+            || self.keyboard.open
             || self.screenshot_due_ms.is_some()
             || self.right_touch_active
             || self.left_touch_active
@@ -248,16 +252,22 @@ impl InputMapper {
         }
         self.process_layers(state, injector);
         if self.radial_menu.is_open() || self.screenshot_due_ms.is_some() {
+            self.keyboard.suspend();
             self.reset_touchpads();
             return;
         }
         self.process_buttons(state.buttons, injector);
         self.process_right_touchpad(state.right_touchpad, injector);
-        self.process_left_touchpad(state.left_touchpad, injector);
+        if self.keyboard.open {
+            self.process_keyboard(state, injector);
+        } else {
+            self.process_left_touchpad(state.left_touchpad, injector);
+        }
     }
 
     /// 安全释放：对所有仍按住的键盘键和鼠标键各发一次 up，清空状态并调用 `injector.release_all()`。
     pub fn reset_and_release(&mut self, injector: &mut dyn IInputInjector) {
+        self.keyboard.close();
         self.screenshot_due_ms = None;
         self.release_held_actions_only(injector);
         self.last_buttons = ControllerButton::NONE;
@@ -440,7 +450,56 @@ impl InputMapper {
         }
     }
 
+    pub fn keyboard_command(
+        &mut self, session: u64, revision: u32, action: super::keyboard::KeyboardAction,
+        injector: &mut dyn IInputInjector,
+    ) {
+        use super::keyboard::KeyboardAction;
+        if !self.keyboard.accepts(session, revision) {
+            return;
+        }
+        match action {
+            KeyboardAction::Ready => self.keyboard.ready(session),
+            KeyboardAction::Dismiss | KeyboardAction::Fallback => {
+                self.keyboard.close();
+                self.reset_left_touchpad();
+                if action == KeyboardAction::Fallback {
+                    injector.system_action(crate::config::SystemActionType::ToggleTouchKeyboard);
+                }
+            }
+            KeyboardAction::Key(id) => self.type_key(id, injector),
+        }
+    }
+
+    fn type_key(&mut self, id: usize, injector: &mut dyn IInputInjector) {
+        if self.left_layer_active { return; }
+        if let Some((key, shift)) = self.keyboard.activate(id) {
+            if shift { self.press_key(VirtualKeyCode::LeftShift, injector); }
+            self.press_key(key, injector);
+            self.release_key(key, injector);
+            if shift { self.release_key(VirtualKeyCode::LeftShift, injector); }
+        }
+    }
+
+    fn process_keyboard(&mut self, state: &ControllerState, injector: &mut dyn IInputInjector) {
+        let before = self.keyboard.view;
+        let now = self.clock.now_ms();
+        if self.keyboard.timed_out(now) {
+            self.keyboard_command(before.session, before.revision, super::keyboard::KeyboardAction::Fallback, injector);
+            return;
+        }
+        let hit = self.keyboard.update(state, now, self.left_layer_active);
+        let selected = self.keyboard.view.selected;
+        if let Some(id) = hit {
+            self.pulse_trackpad_click_haptic(TrackpadSide::Left);
+            self.type_key(id, injector);
+        } else if selected.is_some() && before.selected != selected && self.config.trackpad_haptics_enabled {
+            self.haptic_feedback.pulse_trackpad_tick(TrackpadSide::Left, self.config.trackpad_haptics_strength);
+        }
+    }
+
     fn process_buttons(&mut self, buttons: ControllerButton, injector: &mut dyn IInputInjector) {
+        let was_open = self.keyboard.open;
         for &button in ControllerButtonCatalog::all() {
             let was_down = self.last_buttons.contains(button);
             let is_down = buttons.contains(button);
@@ -449,6 +508,10 @@ impl InputMapper {
             }
 
             if is_down {
+                if (was_open || self.keyboard.open) && button == ControllerButton::LEFT_TRACKPAD_CLICK {
+                    self.suppressed_until_release |= button;
+                    continue;
+                }
                 if self.suppressed_until_release.contains(button) {
                     continue;
                 }
@@ -574,7 +637,10 @@ impl InputMapper {
             self.click_damp_accum_x = 0.0;
             self.click_damp_accum_y = 0.0;
         } else if let Some(action) = binding.as_system_action() {
-            if action == crate::config::SystemActionType::CycleMicrophone {
+            if action == crate::config::SystemActionType::ToggleTouchKeyboard && self.keyboard.enabled {
+                self.keyboard.toggle(self.clock.now_ms());
+                self.reset_left_touchpad();
+            } else if action == crate::config::SystemActionType::CycleMicrophone {
                 self.radial_menu_host.cycle_microphone(
                     &self.config.right_trigger_hold.radial_menu.microphone_ids,
                 );

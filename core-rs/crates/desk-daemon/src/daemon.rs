@@ -293,6 +293,23 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
             loop {
                 match rx.try_recv() {
                     Ok(ControlChannelMsg::Command(cmd)) => match cmd {
+                        ControlCommand::KeyboardEnable => {
+                            #[cfg(windows)]
+                            if let Some(k) = engine.keyboard_mut() { k.enable(); }
+                        }
+                        ControlCommand::Keyboard { session, revision, action, foreground } => {
+                            #[cfg(windows)]
+                            {
+                                // 只向鼠标按下时的前台窗口投递，跨应用的旧点击直接丢弃。
+                                if !matches!(action, desk_core::input::keyboard::KeyboardAction::Key(_))
+                                    || (foreground != 0 && foreground == unsafe { desk_platform_win::win32_ffi::GetForegroundWindow() } as i64)
+                                {
+                                    engine.keyboard_command(session, revision, action);
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            let _ = (session, revision, action, foreground);
+                        }
                         ControlCommand::Pause => engine.pause(),
                         ControlCommand::Resume => engine.resume(),
                         ControlCommand::Reload => {
@@ -332,6 +349,12 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         }
 
         engine.tick();
+
+        if let Some(ref s) = sink {
+            if let Some(state) = engine.keyboard_mut().and_then(|k| k.event()) {
+                s.emit(&ControlEvent::Keyboard { state });
+            }
+        }
 
         // 确保至少每 500ms 原子写一次 runtime-status.json
         let heartbeat_due = last_status_write_at

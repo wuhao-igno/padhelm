@@ -161,6 +161,189 @@ fn pad(x: f64, y: f64) -> TouchpadState {
     TouchpadState::new(true, x, y, 1.0)
 }
 
+mod keyboard {
+    use super::*;
+    use desk_core::input::keyboard::KeyboardAction as Action;
+    use ControllerButton as B;
+    use VirtualKeyCode as K;
+
+    fn start() -> (InputMapper, Arc<ManualClock>, RecordingInjector, ControllerState) {
+        let clock = Arc::new(ManualClock::at_2026_epoch());
+        let mut config = DefaultConfig::create();
+        config.right_trigger_hold.enabled = true;
+        let mut m = InputMapper::with_dependencies(config,
+            Arc::new(RecordingHaptic::default()), clock.clone(), Arc::new(NullRadialMenuHost));
+        m.keyboard.enable();
+        let mut inj = RecordingInjector::default();
+        let mut s = connected(B::VIEW, pad(0.56,0.5), pad(0.26,0.5));
+        s.left_touchpad.pressure = 0.0;
+        m.process(&s, &mut inj);
+        let frame = m.keyboard.event().unwrap();
+        assert_eq!(frame.keys.unwrap().len(), 47);
+        assert!(frame.view.visible);
+        assert_eq!(frame.view.selected, Some(23));
+        assert!(inj.system_actions.is_empty());
+        m.keyboard_command(1, 1, Action::Ready, &mut inj);
+        m.process(&s, &mut inj);
+        s.buttons = B::NONE;
+        m.process(&s, &mut inj);
+        (m, clock, inj, s)
+    }
+
+    #[test]
+    fn light_press_latches_once_and_rearms_after_release() {
+        let (mut m, _, mut inj, mut s) = start();
+        s.left_touchpad.pressure = 0.05;
+        m.process(&s, &mut inj);
+        assert!(inj.key_events.is_empty());
+        s.left_touchpad.pressure = 3201.0 / 32768.0;
+        m.process(&s, &mut inj);
+        assert!(m.keyboard.event().unwrap().view.pressed);
+        s.left_touchpad = pad(0.01, 0.01);
+        s.buttons = B::LEFT_TRACKPAD_CLICK;
+        m.process(&s, &mut inj);
+        s.buttons = B::NONE;
+        for pressure in [0.05, 0.09, 0.06] {
+            s.left_touchpad.pressure = pressure;
+            m.process(&s, &mut inj);
+        }
+        assert_eq!(inj.key_events, [(K::F,true),(K::F,false)]);
+        assert!(inj.wheels.is_empty() && inj.mouse_events.is_empty());
+        s.left_touchpad.pressure = 0.0;
+        m.process(&s, &mut inj);
+        assert_eq!(m.keyboard.event().unwrap().view.selected, Some(0));
+        s.buttons = B::LEFT_TRACKPAD_CLICK;
+        m.process(&s, &mut inj);
+        assert_eq!(&inj.key_events[2..], [(K::Number1,true),(K::Number1,false)]);
+    }
+
+    #[test]
+    fn right_pointer_rb_and_click_coexist_with_left_typing() {
+        let (mut m, _, mut inj, mut s) = start();
+        s.right_touchpad = pad(0.8, 0.7);
+        s.left_touchpad = pad(0.75, 0.95);
+        m.process(&s, &mut inj);
+        assert!(!inj.moves.is_empty());
+        assert_eq!(inj.key_events, [(K::Space,true),(K::Space,false)]);
+        for button in [B::RIGHT_SHOULDER, B::RIGHT_TRACKPAD_CLICK] {
+            s.buttons = button;
+            m.process(&s, &mut inj);
+            assert!(inj.pressed_mouse_buttons.contains(&MouseButtonKind::Left));
+            s.buttons = B::NONE;
+            m.process(&s, &mut inj);
+            assert!(inj.pressed_mouse_buttons.is_empty());
+        }
+        assert_eq!(inj.mouse_events.len(), 4);
+        assert_eq!(inj.key_events.len(), 2);
+        assert!(inj.wheels.is_empty());
+    }
+
+    #[test]
+    fn view_only_resets_left_scroll_baseline() {
+        let (mut m, _, mut inj, mut s) = start();
+        s.left_touchpad = TouchpadState::new(true, 0.6, 0.1, 0.0);
+        m.process(&s, &mut inj);
+        s.buttons = B::VIEW;
+        s.right_touchpad = pad(0.65, 0.8);
+        s.left_touchpad.y = 0.95;
+        m.process(&s, &mut inj);
+        assert!(!inj.moves.is_empty() && inj.wheels.is_empty());
+        s.buttons = B::NONE;
+        s.left_touchpad.y = 0.1;
+        m.process(&s, &mut inj);
+        assert!(!inj.wheels.is_empty());
+        s.buttons = B::VIEW;
+        s.left_touchpad.pressure = 0.8;
+        m.process(&s, &mut inj);
+        m.keyboard.ready(2);
+        m.process(&s, &mut inj);
+        assert!(inj.key_events.is_empty());
+    }
+
+    #[test]
+    fn left_trigger_cannot_replay_held_pressure() {
+        let (mut m, _, mut inj, mut s) = start();
+        s.left_trigger = 1.0;
+        s.left_touchpad.pressure = 0.8;
+        m.process(&s, &mut inj);
+        assert!(m.keyboard.event().unwrap().view.blocked);
+        s.left_trigger = 0.0;
+        m.process(&s, &mut inj);
+        assert!(inj.key_events.is_empty());
+        s.left_touchpad = TouchpadState::UP;
+        m.process(&s, &mut inj);
+        s.left_touchpad = pad(0.56, 0.5);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events, [(K::F,true),(K::F,false)]);
+    }
+
+    #[test]
+    fn paging_uses_unmodified_oem_keys_and_shift_still_types_plus() {
+        let (mut m, _, mut inj, _) = start();
+        m.keyboard_command(1, 1, Action::Key(43), &mut inj);
+        m.keyboard_command(1, 1, Action::Key(44), &mut inj);
+        assert_eq!(inj.key_events, [(K::Minus, true), (K::Minus, false),
+            (K::Equals, true), (K::Equals, false)]);
+        m.keyboard_command(1, 1, Action::Key(30), &mut inj);
+        m.keyboard_command(1, 2, Action::Key(44), &mut inj);
+        assert_eq!(&inj.key_events[4..], [(K::LeftShift, true), (K::Equals, true),
+            (K::Equals, false), (K::LeftShift, false)]);
+        let keys = m.keyboard.event().unwrap().keys.unwrap();
+        assert_eq!((&*keys[43].label, &*keys[44].label), ("-", "+"));
+        for row in 0..5 {
+            assert_eq!(keys.iter().filter(|k| k.row == row).map(|k| k.width).sum::<u8>(), 100);
+        }
+    }
+
+    #[test]
+    fn mouse_sessions_layout_and_fallback() {
+        let (mut m,clock,mut inj,mut s) = start();
+        m.keyboard_command(1,1,Action::Key(30),&mut inj);
+        m.keyboard_command(1,1,Action::Key(23),&mut inj);
+        m.keyboard_command(1,2,Action::Key(usize::MAX),&mut inj);
+        assert!(inj.key_events.is_empty());
+        m.keyboard_command(1,2,Action::Key(23),&mut inj);
+        assert_eq!(inj.key_events,[(K::LeftShift,true),(K::F,true),(K::F,false),(K::LeftShift,false)]);
+        m.keyboard_command(1,3,Action::Key(39),&mut inj);
+        m.keyboard_command(1,4,Action::Key(1),&mut inj);
+        assert_eq!(inj.key_events[5],(K::Number2,true));
+        m.reset_and_release(&mut inj);
+        assert!(!m.keyboard.event().unwrap().view.visible);
+        inj.clear_log();
+        m.keyboard_command(1,4,Action::Key(1),&mut inj);
+        assert!(inj.key_events.is_empty());
+        s.buttons = B::VIEW;
+        m.process(&s,&mut inj);
+        clock.advance_ms(1501);
+        m.process(&s,&mut inj);
+        assert_eq!(inj.system_actions,[SystemActionType::ToggleTouchKeyboard]);
+    }
+
+    #[test]
+    fn radial_suspend_disconnect_and_close_while_pressed() {
+        let (mut m,clock,mut inj,mut s) = start();
+        clock.advance_ms(210);
+        m.process(&s,&mut inj);
+        s.right_trigger = 1.0;
+        m.process(&s,&mut inj);
+        assert!(!m.keyboard.event().unwrap().view.visible);
+        s.right_trigger = 0.0;
+        m.process(&s,&mut inj);
+        let v = m.keyboard.event().unwrap().view;
+        assert!(v.visible && v.session > 1);
+        m.keyboard.ready(v.session);
+        s.buttons = B::LEFT_TRACKPAD_CLICK;
+        m.process(&s,&mut inj);
+        s.buttons |= B::VIEW;
+        m.process(&s,&mut inj);
+        assert!(!m.keyboard.event().unwrap().view.visible);
+        m.process(&s,&mut inj);
+        assert!(inj.mouse_events.is_empty());
+        m.process(&ControllerState::disconnected(),&mut inj);
+        assert!(!m.has_active_state());
+    }
+}
+
 fn pad_up(x: f64, y: f64) -> TouchpadState {
     TouchpadState::new(false, x, y, 0.0)
 }

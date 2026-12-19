@@ -2,6 +2,7 @@
 
 pub mod controller;
 pub mod haptics;
+pub mod keyboard;
 pub mod left_pad_gate;
 pub mod lizard;
 pub mod mapper;

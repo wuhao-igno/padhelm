@@ -2621,6 +2621,11 @@ fn build_schema_json() -> Value {
                 r#"{"cmd":"resume"}"#,
                 r#"{"cmd":"reload"}"#,
                 r#"{"cmd":"yield","active":true}"#,
+                r#"{"cmd":"keyboardEnable"}"#,
+                r#"{"cmd":"keyboard","session":1,"revision":1,"action":"ready"}"#,
+                r#"{"cmd":"keyboard","session":1,"revision":1,"action":{"key":10},"foreground":1234}"#,
+                r#"{"cmd":"keyboard","session":1,"revision":1,"action":"dismiss"}"#,
+                r#"{"cmd":"keyboard","session":1,"revision":1,"action":"fallback"}"#,
                 r#"{"cmd":"shutdown"}"#
             ],
             "events": [
@@ -2628,6 +2633,7 @@ fn build_schema_json() -> Value {
                 r#"{"event":"status","status":{}}"#,
                 r#"{"event":"radial","action":"open|update|commit|cancel","sessionId":1,"activeIndex":0,"items":[]}"#,
                 r#"{"event":"microphone","ok":true,"message":"麦克风名称"}"#,
+                r#"{"event":"keyboard","state":{"session":1,"revision":1,"visible":false}}"#,
                 r#"{"event":"log","level":"info|warn|error","message":"..."}"#
             ]
         },
