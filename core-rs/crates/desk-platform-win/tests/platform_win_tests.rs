@@ -369,3 +369,130 @@ fn triton_haptic_worker_sends_0x82_frames_and_detaches_cleanly() {
     feedback.detach();
     assert!(!feedback.is_open());
 }
+
+struct FlakyOpener {
+    attempts: AtomicU64,
+    unavailable: u64,
+    fail_first_write: bool,
+    reports: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+struct BrokenHandle;
+
+impl TritonHidHandle for BrokenHandle {
+    fn write_output(&mut self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+impl TritonHidOpener for FlakyOpener {
+    fn open_path(&self, _: &str) -> Option<Box<dyn TritonHidHandle>> {
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed);
+        if attempt < self.unavailable {
+            return None;
+        }
+        if self.fail_first_write && attempt == self.unavailable {
+            return Some(Box::new(BrokenHandle));
+        }
+        Some(Box::new(MockHidHandle {
+            reports: self.reports.clone(),
+        }))
+    }
+}
+
+fn wait_for_hid(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !condition() {
+        assert!(Instant::now() < deadline, "等待触觉线程超时");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn triton_haptic_recovers_without_reattach_or_replaying_old_pulses() {
+    for (unavailable, fail_first_write) in [(2, false), (0, true)] {
+        let opener = Arc::new(FlakyOpener {
+            attempts: AtomicU64::new(0),
+            unavailable,
+            fail_first_write,
+            reports: Arc::default(),
+        });
+        let feedback = TritonHidHapticFeedback::new();
+        feedback.attach_with_opener(Some("mock"), opener.clone());
+        feedback.pulse_trackpad_click(TrackpadSide::Left, TrackpadHapticStrength::High);
+        let failures = u64::from(fail_first_write);
+        wait_for_hid(|| {
+            opener.attempts.load(Ordering::Relaxed) > unavailable + failures && feedback.is_open()
+        });
+        feedback.pulse_radial_selection_changed(TrackpadHapticStrength::Medium);
+        wait_for_hid(|| feedback.write_count() > 0);
+        feedback.detach();
+        assert_eq!(feedback.write_failure_count(), failures);
+        assert_eq!(opener.reports.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn triton_haptic_backoff_ignores_pulses_and_stops_on_detach() {
+    let opener = Arc::new(FlakyOpener {
+        attempts: AtomicU64::new(0),
+        unavailable: u64::MAX,
+        fail_first_write: false,
+        reports: Arc::default(),
+    });
+    let feedback = TritonHidHapticFeedback::new();
+    feedback.attach_with_opener(Some("mock"), opener.clone());
+    wait_for_hid(|| opener.attempts.load(Ordering::Relaxed) > 0);
+    for _ in 0..500 {
+        feedback.pulse_trackpad_tick(TrackpadSide::Right, TrackpadHapticStrength::Medium);
+    }
+    std::thread::sleep(Duration::from_millis(160));
+    feedback.detach();
+    let attempts = opener.attempts.load(Ordering::Relaxed);
+    assert!((1..=3).contains(&attempts));
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(opener.attempts.load(Ordering::Relaxed), attempts);
+    assert!(!feedback.is_open());
+}
+
+#[test]
+fn triton_haptic_same_path_reattach_replaces_an_in_flight_open() {
+    struct DelayedOpener {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        reports: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl TritonHidOpener for DelayedOpener {
+        fn open_path(&self, _: &str) -> Option<Box<dyn TritonHidHandle>> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(3)).ok()?;
+            Some(Box::new(MockHidHandle {
+                reports: self.reports.clone(),
+            }))
+        }
+    }
+
+    let feedback = TritonHidHapticFeedback::new();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let old = Arc::new(Mutex::new(Vec::new()));
+    let new = Arc::new(Mutex::new(Vec::new()));
+    feedback.attach_with_opener(
+        Some("mock"),
+        Arc::new(DelayedOpener {
+            entered,
+            release: Mutex::new(resume),
+            reports: old.clone(),
+        }),
+    );
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    feedback.pulse_trackpad_tick(TrackpadSide::Left, TrackpadHapticStrength::Medium);
+    feedback.attach_with_opener(Some("mock"), Arc::new(MockHidOpener { reports: new.clone() }));
+    feedback.pulse_trackpad_click(TrackpadSide::Right, TrackpadHapticStrength::High);
+    release.send(()).unwrap();
+    wait_for_hid(|| feedback.write_count() == 1);
+    feedback.detach();
+    assert!(old.lock().unwrap().is_empty());
+    assert_eq!(new.lock().unwrap().len(), 1);
+}

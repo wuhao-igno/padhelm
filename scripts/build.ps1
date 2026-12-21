@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Padhelm v2.4.2 一键双栈构建：SDL3 → Rust 核心检查与编译 → .NET 8 编译 → Rust + C# 联合测试。
+    Padhelm v2.4.3 一键双栈构建：SDL3 → Rust 核心检查与编译 → .NET 8 编译 → Rust + C# 联合测试。
 
 .DESCRIPTION
     1. [1/5] 调用同目录的 ensure-sdl3.ps1，确保 native\win-x64\SDL3.dll 就位。

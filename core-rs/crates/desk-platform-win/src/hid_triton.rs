@@ -111,7 +111,7 @@ struct SharedHapticState {
     desired_path: Option<String>,
     opener: Option<Arc<dyn TritonHidOpener>>,
     pending: HapticPendingSlots,
-    retry_requested: bool,
+    recovering: bool,
     request_version: u64,
     completed_version: u64,
     open: bool,
@@ -188,7 +188,8 @@ impl TritonHidHapticFeedback {
             guard.desired_path = Some(clean_path.to_string());
             guard.opener = Some(opener);
             guard.pending.clear();
-            guard.retry_requested = true;
+            guard.recovering = false;
+            guard.open = false;
             guard.request_version = guard.request_version.saturating_add(1);
             self.is_attached.store(true, Ordering::Release);
             cv.notify_all();
@@ -207,8 +208,9 @@ impl TritonHidHapticFeedback {
                 return;
             }
             guard.desired_path = None;
+            guard.opener = None;
             guard.pending.clear();
-            guard.retry_requested = false;
+            guard.recovering = false;
             guard.request_version = guard.request_version.saturating_add(1);
             self.is_attached.store(false, Ordering::Release);
             cv.notify_all();
@@ -247,7 +249,7 @@ impl TritonHidHapticFeedback {
 
         let (lock, cv) = &*self.state;
         if let Ok(mut guard) = lock.lock() {
-            if guard.disposed || guard.desired_path.is_none() {
+            if guard.disposed || guard.recovering || guard.desired_path.is_none() {
                 return;
             }
             guard.pending.enqueue(pulse);
@@ -323,110 +325,69 @@ fn haptic_worker_loop(
     write_count: Arc<AtomicU64>,
     write_failure_count: Arc<AtomicU64>,
 ) {
-    let mut open_handle: Option<Box<dyn TritonHidHandle>> = None;
-    let mut open_path: Option<String> = None;
-    let mut failed_path: Option<String> = None;
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+    const MAX_RETRY: Duration = Duration::from_secs(2);
     let (lock, cv) = &*state;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
-    loop {
-        let (desired_path, opener, version, retry) = {
-            let mut guard = match lock.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.disposed {
-                break;
-            }
-            let desired = guard.desired_path.clone();
-            let opener = guard.opener.clone();
-            let version = guard.request_version;
-            let retry = guard.retry_requested;
-            guard.retry_requested = false;
-            (desired, opener, version, retry)
-        };
-
-        if retry {
-            failed_path = None;
-        }
-
-        if desired_path != open_path {
-            open_handle = None;
-            open_path = None;
-            if let Ok(mut guard) = lock.lock() {
-                guard.open = false;
-            }
-
-            if let (Some(ref target), Some(ref op)) = (&desired_path, &opener) {
-                if failed_path.as_deref() != Some(target.as_str()) {
-                    if let Some(h) = op.open_path(target) {
-                        open_handle = Some(h);
-                        open_path = Some(target.clone());
-                        if let Ok(mut guard) = lock.lock() {
-                            guard.open = true;
-                        }
-                    } else {
-                        failed_path = Some(target.clone());
-                    }
-                }
-            }
-        }
-
-        let pulse = {
-            let mut guard = match lock.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.completed_version < version {
-                guard.completed_version = version;
-                cv.notify_all();
-            }
-
-            loop {
-                if guard.disposed {
-                    break None;
-                }
-                if guard.request_version != version || guard.desired_path != open_path {
-                    break None;
-                }
-                if let Some(next) = guard.pending.try_dequeue() {
-                    break Some(next);
-                }
-                guard = match cv.wait(guard) {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-            }
-        };
-
-        let Some(pulse) = pulse else {
+    while !guard.disposed {
+        let version = guard.request_version;
+        guard.open = false;
+        guard.completed_version = version;
+        cv.notify_all();
+        let (Some(path), Some(opener)) = (guard.desired_path.clone(), guard.opener.clone()) else {
+            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
             continue;
         };
 
-        if let (Some(handle), Some(cur_path), Some(des_path)) =
-            (open_handle.as_mut(), open_path.as_ref(), desired_path.as_ref())
-        {
-            if cur_path == des_path {
-                let report = pulse.to_report();
-                if handle.write_output(&report) {
-                    write_count.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    write_failure_count.fetch_add(1, Ordering::Relaxed);
-                    failed_path = Some(cur_path.clone());
-                    open_handle = None;
-                    open_path = None;
-                    if let Ok(mut guard) = lock.lock() {
-                        guard.open = false;
+        let mut delay = FIRST_RETRY;
+        while !guard.disposed && guard.request_version == version {
+            // 打开、写入和关闭设备时都不持锁。即使重连后路径相同，也必须以新会话为准。
+            drop(guard);
+            let mut handle = opener.open_path(&path);
+            guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(device) = handle.as_mut() {
+                if !guard.disposed && guard.request_version == version {
+                    guard.open = true;
+                    guard.recovering = false;
+                }
+                while !guard.disposed && guard.request_version == version {
+                    let Some(pulse) = guard.pending.try_dequeue() else {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    drop(guard);
+                    let ok = device.write_output(&pulse.to_report());
+                    guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !ok {
+                        write_failure_count.fetch_add(1, Ordering::Relaxed);
+                        break;
                     }
+                    write_count.fetch_add(1, Ordering::Relaxed);
+                    // 设备可能能打开却持续拒绝写入，只有写成功才重置退避。
+                    delay = FIRST_RETRY;
                 }
             }
+            guard.open = false;
+            drop(guard);
+            drop(handle);
+            guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.disposed || guard.request_version != version {
+                break;
+            }
+
+            // 断线期间的反馈已经过时。重新绑定、礼让 Steam 或退出可立即唤醒等待。
+            guard.pending.clear();
+            guard.recovering = true;
+            (guard, _) = cv
+                .wait_timeout_while(guard, delay, |s| !s.disposed && s.request_version == version)
+                .unwrap_or_else(|e| e.into_inner());
+            delay = (delay * 2).min(MAX_RETRY);
         }
     }
-
-    if let Ok(mut guard) = lock.lock() {
-        guard.open = false;
-        guard.completed_version = guard.request_version;
-        cv.notify_all();
-    }
+    guard.open = false;
+    guard.completed_version = guard.request_version;
+    cv.notify_all();
 }
 
 /// 通过 SetupAPI + `CreateFileW` + `HidD_GetAttributes` 查找所有物理 Valve Steam Controller / Triton HID 接口。

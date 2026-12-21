@@ -8,9 +8,9 @@
     <Product>Padhelm</Product>
     <Title>Padhelm</Title>
     <Description>用 Steam Controller 操作桌面</Description>
-    <Version>2.4.2</Version>
-    <FileVersion>2.4.2.0</FileVersion>
-    <AssemblyVersion>2.4.2.0</AssemblyVersion>
+    <Version>2.4.3</Version>
+    <FileVersion>2.4.3.0</FileVersion>
+    <AssemblyVersion>2.4.3.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>

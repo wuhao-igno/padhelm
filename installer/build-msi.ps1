@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    发布 Padhelm v2.4.2 并生成 WiX 5 MSI 安装包。
+    发布 Padhelm v2.4.3 并生成 WiX 5 MSI 安装包。
 
 .DESCRIPTION
     依次执行：
@@ -13,10 +13,10 @@
          确保 core-rs\target\release\desk-daemon.exe 已复制到 publish\desk-daemon.exe
          （不再将旧版 DeskMouse.Cli 合并进 publish\）；
       4. 校验 publish\ 必备文件与无旧核残留（不存在 DeskMouse.Core.dll / DeskMouse.SteamSync.dll /
-         DeskMouse.Cli.exe），并运行 publish\desk-daemon.exe schema --json 自检（v2.4.2）；
+         DeskMouse.Cli.exe），并运行 publish\desk-daemon.exe schema --json 自检（v2.4.3）；
       5. 准备 WiX 5.0.2（installer\.tools\wix.exe）
          与 WixToolset.Util.wixext 扩展（WixQuietExec 静默执行自定义动作所需）；
-      6. 构建 installer\out\Padhelm-2.4.2.msi，并打印路径与大小。
+      6. 构建 installer\out\Padhelm-2.4.3.msi，并打印路径与大小。
 
     本脚本只构建安装包，不会安装 MSI，也不会写真实的 Steam 目录或计划任务。
 #>
@@ -49,7 +49,7 @@ $outDir = Join-Path $PSScriptRoot 'out'
 $appProject = Join-Path $root 'src\DeskMouse.App\DeskMouse.App.csproj'
 $daemonReleaseExe = Join-Path $coreRsDir 'target\release\desk-daemon.exe'
 $wix = Join-Path $toolsDir 'wix.exe'
-$msi = Join-Path $outDir 'Padhelm-2.4.2.msi'
+$msi = Join-Path $outDir 'Padhelm-2.4.3.msi'
 
 if ([string]::IsNullOrWhiteSpace($DotnetPath) -or -not (Test-Path -LiteralPath $DotnetPath)) {
     $dotnetCommand = Get-Command dotnet.exe -ErrorAction SilentlyContinue
@@ -92,7 +92,7 @@ $requiredPublishFiles = @(
     'desk-daemon.exe'
 )
 
-# 严禁在 v2.4.2 发布包中出现的旧版 .NET 核心与旧 CLI 残留。
+# 严禁在 v2.4.3 发布包中出现的旧版 .NET 核心与旧 CLI 残留。
 $forbiddenLegacyFiles = @(
     'DeskMouse.Core.dll',
     'DeskMouse.SteamSync.dll',
@@ -174,7 +174,7 @@ foreach ($file in $requiredPublishFiles) {
 
 foreach ($legacyFile in $forbiddenLegacyFiles) {
     if (Test-Path -LiteralPath (Join-Path $publishDir $legacyFile)) {
-        throw "发布目录存在禁用的旧核/旧 CLI 残留文件：$legacyFile（v2.4.2 必须保持薄壳零旧核）。"
+        throw "发布目录存在禁用的旧核/旧 CLI 残留文件：$legacyFile（v2.4.3 必须保持薄壳零旧核）。"
     }
 }
 Write-Host ("发布清单校验通过：{0}" -f ($requiredPublishFiles -join '、'))
@@ -200,7 +200,7 @@ catch {
     throw "desk-daemon.exe schema --json 的输出不是合法 JSON：$($_.Exception.Message)"
 }
 
-if ($schema.tool -ne 'desk-daemon' -or $schema.version -ne '2.4.2') {
+if ($schema.tool -ne 'desk-daemon' -or $schema.version -ne '2.4.3') {
     throw "desk-daemon.exe schema --json 返回了非预期内容（tool=$($schema.tool)，version=$($schema.version)）。"
 }
 

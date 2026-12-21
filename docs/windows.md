@@ -1,6 +1,6 @@
 # 在 Windows 上安装 Padhelm
 
-Windows 版支持 x64 系统和 2026 款 Steam Controller。仓库提供源码。如果你已经有 `Padhelm-2.4.2.msi`，可以直接跳到[安装和升级](#安装和升级)。
+Windows 版支持 x64 系统和 2026 款 Steam Controller。仓库提供源码。如果你已经有 `Padhelm-2.4.3.msi`，可以直接跳到[安装和升级](#安装和升级)。
 
 ## 从源码生成安装包
 
@@ -12,7 +12,7 @@ Windows 版支持 x64 系统和 2026 款 Steam Controller。仓库提供源码�
 pwsh -File .\installer\build-msi.ps1
 ```
 
-成功后打开 `installer\out\`，里面的 `Padhelm-2.4.2.msi` 就是安装包。脚本会重新生成 `publish\`，校验文件清单和 `desk-daemon.exe schema --json` 的版本。打包本身不会安装应用、修改 Steam 布局或注册登录任务。
+成功后打开 `installer\out\`，里面的 `Padhelm-2.4.3.msi` 就是安装包。脚本会重新生成 `publish\`，校验文件清单和 `desk-daemon.exe schema --json` 的版本。打包本身不会安装应用、修改 Steam 布局或注册登录任务。
 
 只改代码、暂时不用 MSI 时，运行 `pwsh -File .\scripts\build.ps1` 即可。它会对 Rust 工作区运行 Clippy、测试和 Release 编译，再构建 x64 版 .NET 解决方案，运行三套 C# 回归测试。打包脚本默认也会执行这一流程。`-SkipTests` 会跳过检查，可能沿用旧的 Rust 程序。
 
@@ -39,6 +39,10 @@ $cli = Join-Path $env:ProgramFiles 'Steam Controller Desk\desk-daemon.exe'
 - 看见 `YieldedToSteam` 时，先读[开着 Steam 时，谁来控制桌面？](steam-coexistence.md)。
 - `enabled` 反映当前终端能否查到任务。若为 `false`，请在管理员终端复核任务是否存在。可以用 `schtasks /Query /TN "\SteamControllerDesk\AutoStart" /XML` 查看任务定义，目标应为 `DeskMouse.exe`。
 - 只有个别程序收不到输入时，可用 [inspect-integrity.ps1](../scripts/inspect-integrity.ps1) 检查进程权限。报告问题前请遮盖个人路径、账号和设备标识。
+
+## 能移动鼠标，触控板却没有震动？
+
+先确认设置里已开启触觉反馈。自 2.4.3 起，打开触觉设备或写入失败时，Windows 后台会在 100 毫秒后重试，连续失败时逐步延长间隔，最长 2 秒。恢复后滑动触控板或切换轮盘选项即可感受反馈，之前的震动不会补发。若仍无反馈，请记录是否刚从休眠唤醒、重连手柄或退出游戏，以及两侧是否同时受影响。
 
 ## 需要单独装驱动吗？
 
