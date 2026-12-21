@@ -36,7 +36,8 @@ pub const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: i32 = 1;
 // CoreGraphics 滚轮单位（0 = Pixel，触发连续平滑触控板级滚动）
 pub const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
 
-// CoreGraphics 相对鼠标增量字段
+// CoreGraphics 鼠标事件字段
+pub const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 pub const K_CG_MOUSE_EVENT_DELTA_X: u32 = 4;
 pub const K_CG_MOUSE_EVENT_DELTA_Y: u32 = 5;
 
@@ -139,8 +140,39 @@ extern "C" {
     fn objc_getClass(name: *const c_char) -> *mut c_void;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
     fn objc_msgSend();
+    #[cfg(target_arch = "x86_64")]
+    fn objc_msgSend_fpret();
     fn objc_autoreleasePoolPush() -> *mut c_void;
     fn objc_autoreleasePoolPop(pool: *mut c_void);
+}
+
+/// 读取 macOS 系统双击时间阈值（`[NSEvent doubleClickInterval]`，毫秒），异常时回退 `500ms`。
+pub fn system_double_click_interval_ms() -> u64 {
+    const FALLBACK_MS: u64 = 500;
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let secs = (|| {
+            let cls = objc_getClass(c"NSEvent".as_ptr());
+            if cls.is_null() {
+                return f64::NAN;
+            }
+            let sel = sel_registerName(c"doubleClickInterval".as_ptr());
+            #[cfg(target_arch = "x86_64")]
+            let msg_send_f64: unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64 =
+                std::mem::transmute(objc_msgSend_fpret as *const ());
+            #[cfg(not(target_arch = "x86_64"))]
+            let msg_send_f64: unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64 =
+                std::mem::transmute(objc_msgSend as *const ());
+            msg_send_f64(cls, sel)
+        })();
+        objc_autoreleasePoolPop(pool);
+
+        if secs.is_finite() && (0.15..=2.0).contains(&secs) {
+            (secs * 1000.0).round() as u64
+        } else {
+            FALLBACK_MS
+        }
+    }
 }
 
 /// 返回当前前台接收键盘输入的应用 PID（无前台应用时返回 `0`）。

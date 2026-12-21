@@ -3,7 +3,7 @@
 //! - 像素级平滑 2D 滚轮：`CGEventCreateScrollWheelEvent2(..., kCGScrollEventUnitPixel, 2, dy, dx, 0)`；
 //! - 键盘与独立修饰键：维护聚合修饰键位图，单按修饰键（如 `RightControl` 唤起豆包语音）发送 `kCGEventFlagsChanged`。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,18 @@ use crate::mac_ffi::{
     K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DRAGGED, K_CG_EVENT_OTHER_MOUSE_UP,
     K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DRAGGED, K_CG_EVENT_RIGHT_MOUSE_UP,
     K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE, K_CG_HID_EVENT_TAP, K_CG_MOUSE_BUTTON_CENTER,
-    K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_DELTA_X,
-    K_CG_MOUSE_EVENT_DELTA_Y, K_CG_SCROLL_EVENT_UNIT_PIXEL,
+    K_CG_MOUSE_BUTTON_LEFT, K_CG_MOUSE_BUTTON_RIGHT, K_CG_MOUSE_EVENT_CLICK_STATE,
+    K_CG_MOUSE_EVENT_DELTA_X, K_CG_MOUSE_EVENT_DELTA_Y, K_CG_SCROLL_EVENT_UNIT_PIXEL,
 };
 
 /// macOS 像素级平滑滚轮每标准刻度对应的像素步长（12 px 兼顾顺滑度与滚动速度）。
 pub const SCROLL_PIXELS_PER_DETENT: i32 = 12;
+
+/// macOS 默认双击间隔回退值（毫秒，对应 AppKit 默认 `0.5s`）。
+pub const DEFAULT_DOUBLE_CLICK_INTERVAL_MS: u64 = 500;
+
+/// 判定同一位置连击（双击/三击）允许的最大光标位移半径（pt）。
+pub const DOUBLE_CLICK_MAX_DISTANCE_PT: f64 = 6.0;
 
 /// 显示器右/下边缘钳制留白（1/256 pt，与 WindowServer 内部定点数右边缘一致）：
 /// 既保证坐标严格 `< max_x / max_y` 绝不越界导致拉回卡顿，又紧贴最外缘 1px 触发区以便唤出自动隐藏 Dock 与触发角。
@@ -338,6 +344,84 @@ pub fn select_drag_button(pressed_buttons: &HashSet<MouseButtonKind>) -> Option<
     }
 }
 
+/// macOS `kCGMouseEventClickState` 连击状态追踪器（支持离线确定性单测）：
+/// `CGEventCreateMouseEvent` 不会自动递增双击/三击计数，必须显式写入 `clickState`，
+/// 否则窗口标题栏双击缩放、双击选词、三击选行等原生 AppKit 行为均只收到 `clickCount = 1`。
+#[derive(Debug, Clone, Default)]
+pub struct MouseClickTracker {
+    last_button: Option<MouseButtonKind>,
+    last_down_ms: Option<u64>,
+    last_down_pos: (f64, f64),
+    click_count: i64,
+    active_button_clicks: HashMap<MouseButtonKind, i64>,
+}
+
+impl MouseClickTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 记录一次鼠标按下并返回应写入 `kCGMouseEventClickState` 的连击次数（1=单击，2=双击，3=三击…）。
+    pub fn on_button_down(
+        &mut self,
+        button: MouseButtonKind,
+        pos: (f64, f64),
+        now_ms: u64,
+        double_click_interval_ms: u64,
+    ) -> i64 {
+        let within_time = self
+            .last_down_ms
+            .is_some_and(|prev| now_ms.saturating_sub(prev) <= double_click_interval_ms);
+        let within_distance =
+            (pos.0 - self.last_down_pos.0).hypot(pos.1 - self.last_down_pos.1)
+                <= DOUBLE_CLICK_MAX_DISTANCE_PT;
+
+        let next_count = if self.last_button == Some(button) && within_time && within_distance {
+            self.click_count.saturating_add(1).max(1)
+        } else {
+            1
+        };
+
+        self.last_button = Some(button);
+        self.last_down_ms = Some(now_ms);
+        self.last_down_pos = pos;
+        self.click_count = next_count;
+        self.active_button_clicks.insert(button, next_count);
+        next_count
+    }
+
+    /// 记录一次鼠标抬起并返回与对应按下成对的 `clickState`（未找到配对按下时回退为 `1`）。
+    pub fn on_button_up(&mut self, button: MouseButtonKind) -> i64 {
+        self.active_button_clicks.remove(&button).unwrap_or(1)
+    }
+
+    /// 查询当前按住拖拽事件对应的 `clickState`（支持双击后按住拖动选词）。
+    pub fn drag_click_state(&self, button: MouseButtonKind) -> i64 {
+        self.active_button_clicks.get(&button).copied().unwrap_or(1)
+    }
+
+    /// 光标移出容差半径时清空后续连击衔接资格（避免先划远再划回被误判为双击）。
+    pub fn on_cursor_moved(&mut self, pos: (f64, f64)) {
+        if self.last_button.is_some()
+            && (pos.0 - self.last_down_pos.0).hypot(pos.1 - self.last_down_pos.1)
+                > DOUBLE_CLICK_MAX_DISTANCE_PT
+        {
+            self.last_button = None;
+            self.last_down_ms = None;
+            self.click_count = 0;
+        }
+    }
+
+    /// 清空全部连击与按住状态（用于 `release_all`）。
+    pub fn reset(&mut self) {
+        self.last_button = None;
+        self.last_down_ms = None;
+        self.last_down_pos = (0.0, 0.0);
+        self.click_count = 0;
+        self.active_button_clicks.clear();
+    }
+}
+
 /// macOS CoreGraphics 输入注入器。
 pub struct MacCgInputInjector {
     #[cfg(target_os = "macos")]
@@ -346,6 +430,9 @@ pub struct MacCgInputInjector {
     cached_displays: Vec<DisplayRect>,
     #[cfg(target_os = "macos")]
     last_display_refresh: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    started_at: Instant,
+    click_tracker: MouseClickTracker,
     pressed_keys: HashSet<VirtualKeyCode>,
     pressed_buttons: HashSet<MouseButtonKind>,
     accessibility_granted: bool,
@@ -370,6 +457,9 @@ impl MacCgInputInjector {
             cached_displays: Vec::new(),
             #[cfg(target_os = "macos")]
             last_display_refresh: None,
+            #[cfg(target_os = "macos")]
+            started_at: Instant::now(),
+            click_tracker: MouseClickTracker::new(),
             pressed_keys: HashSet::new(),
             pressed_buttons: HashSet::new(),
             accessibility_granted: perms.accessibility_granted,
@@ -497,7 +587,9 @@ impl IInputInjector for MacCgInputInjector {
                 &self.cached_displays,
             );
             let target = CGPoint { x: tx, y: ty };
-            let (ev_type, btn) = match select_drag_button(&self.pressed_buttons) {
+            self.click_tracker.on_cursor_moved((tx, ty));
+            let drag_btn = select_drag_button(&self.pressed_buttons);
+            let (ev_type, btn) = match drag_btn {
                 Some(MouseButtonKind::Left) => {
                     (K_CG_EVENT_LEFT_MOUSE_DRAGGED, K_CG_MOUSE_BUTTON_LEFT)
                 }
@@ -512,6 +604,10 @@ impl IInputInjector for MacCgInputInjector {
             unsafe {
                 let ev = CGEventCreateMouseEvent(self.event_source, ev_type, target, btn);
                 if !ev.is_null() {
+                    if let Some(active_btn) = drag_btn {
+                        let click_state = self.click_tracker.drag_click_state(active_btn);
+                        CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, click_state);
+                    }
                     CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_DELTA_X, i64::from(dx));
                     CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_DELTA_Y, i64::from(dy));
                     let flags = self.current_modifier_flags();
@@ -537,6 +633,14 @@ impl IInputInjector for MacCgInputInjector {
         #[cfg(target_os = "macos")]
         {
             let pos = self.current_cursor_location();
+            let click_state = if down {
+                let now_ms = self.started_at.elapsed().as_millis() as u64;
+                let interval_ms = mac_ffi::system_double_click_interval_ms();
+                self.click_tracker
+                    .on_button_down(btn, (pos.x, pos.y), now_ms, interval_ms)
+            } else {
+                self.click_tracker.on_button_up(btn)
+            };
             let (ev_type, cg_btn) = match (btn, down) {
                 (MouseButtonKind::Left, true) => {
                     (K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_LEFT)
@@ -560,6 +664,7 @@ impl IInputInjector for MacCgInputInjector {
             unsafe {
                 let ev = CGEventCreateMouseEvent(self.event_source, ev_type, pos, cg_btn);
                 if !ev.is_null() {
+                    CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, click_state);
                     let flags = self.current_modifier_flags();
                     if flags != 0 {
                         CGEventSetFlags(ev, flags);
@@ -648,6 +753,7 @@ impl IInputInjector for MacCgInputInjector {
         for btn in btns {
             self.mouse_button(btn, false);
         }
+        self.click_tracker.reset();
     }
 
     fn is_foreground_elevated(&self) -> bool {

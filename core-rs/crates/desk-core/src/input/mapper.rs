@@ -41,6 +41,10 @@ pub struct InputMapper {
     right_last_y: f64,
     right_remainder_x: f64,
     right_remainder_y: f64,
+    right_resting: bool,
+    right_still_x: f64,
+    right_still_y: f64,
+    right_still_since_ms: Option<u64>,
 
     left_touch_active: bool,
     left_last_x: f64,
@@ -50,7 +54,8 @@ pub struct InputMapper {
     left_remainder_vertical: f64,
     left_remainder_horizontal: f64,
 
-    right_haptic_distance: f64,
+    right_haptic_dx: f64,
+    right_haptic_dy: f64,
     last_right_haptic_ms: Option<u64>,
     last_left_haptic_ms: Option<u64>,
 
@@ -60,12 +65,19 @@ pub struct InputMapper {
 }
 
 impl InputMapper {
-    /// 右触控板每滑过约 `0.045` 的归一化欧氏距离，发一次触觉 tick。
+    /// 右触控板每滑过约 `0.045` 的归一化矢量净位移，发一次触觉 tick。
     const RIGHT_HAPTIC_DISTANCE_THRESHOLD: f64 = 0.045;
     /// 右触控板两次触觉之间的最小间隔（毫秒）。
     const RIGHT_HAPTIC_MIN_INTERVAL_MS: u64 = 18;
     /// 左触控板两次触觉之间的最小间隔（毫秒）。
     const LEFT_HAPTIC_MIN_INTERVAL_MS: u64 = 25;
+    /// 右触控板静止防抖锁的脱离半径（归一化欧氏距离，约 0.18mm）：
+    /// 仅当 `mouse_deadzone > 0` 时启用，落指或停稳后锁住拇指贴板微颤；若用户设了更大的死区则取较大值。
+    pub const RIGHT_REST_BREAK_THRESHOLD: f64 = 0.0055;
+    /// 右触控板滑动后判定“已停稳”的观测半径（小于脱离半径形成迟滞，避免慢速瞄准误锁）。
+    pub const RIGHT_REST_REARM_RADIUS: f64 = 0.003;
+    /// 右触控板持续停在观测半径内达到此时长（毫秒）后自动重新进入静止防抖锁。
+    pub const RIGHT_REST_REARM_MS: u64 = 160;
     /// 鼠标按键按下后的点击防误拖阈值（像素）。
     pub const CLICK_DAMPENING_THRESHOLD_PIXELS: f64 = 18.0;
     /// 左触控板主轴锁定比例（1.5x）。
@@ -125,6 +137,10 @@ impl InputMapper {
             right_last_y: 0.0,
             right_remainder_x: 0.0,
             right_remainder_y: 0.0,
+            right_resting: false,
+            right_still_x: 0.0,
+            right_still_y: 0.0,
+            right_still_since_ms: None,
             left_touch_active: false,
             left_last_x: 0.0,
             left_last_y: 0.0,
@@ -132,7 +148,8 @@ impl InputMapper {
             left_scroll_origin_y: 0.0,
             left_remainder_vertical: 0.0,
             left_remainder_horizontal: 0.0,
-            right_haptic_distance: 0.0,
+            right_haptic_dx: 0.0,
+            right_haptic_dy: 0.0,
             last_right_haptic_ms: None,
             last_left_haptic_ms: None,
             click_dampening_active: false,
@@ -746,28 +763,88 @@ impl InputMapper {
             return;
         }
 
+        let now = self.clock.now_ms();
+        let rest_lock_enabled = self.config.mouse_deadzone > 0.0;
+
         if !self.right_touch_active {
-            // 首次按下（false -> true）只记录基准点，不产生位移。
+            // 首次按下（false -> true）只记录基准点，不产生位移；死区 > 0 时默认进入静止防抖锁。
             self.right_touch_active = true;
             self.right_last_x = pad.x;
             self.right_last_y = pad.y;
             self.right_remainder_x = 0.0;
             self.right_remainder_y = 0.0;
+            self.right_resting = rest_lock_enabled;
+            self.right_still_x = pad.x;
+            self.right_still_y = pad.y;
+            self.right_still_since_ms = Some(now);
             return;
         }
 
         let dx = pad.x - self.right_last_x;
         let dy = pad.y - self.right_last_y;
+        let mut move_dx = dx;
+        let mut move_dy = dy;
 
-        if dx.abs() < self.config.mouse_deadzone && dy.abs() < self.config.mouse_deadzone {
+        if rest_lock_enabled {
+            let rest_break = self
+                .config
+                .mouse_deadzone
+                .max(Self::RIGHT_REST_BREAK_THRESHOLD);
+            let rest_rearm = self
+                .config
+                .mouse_deadzone
+                .max(Self::RIGHT_REST_REARM_RADIUS);
+
+            if self.right_resting {
+                let dist = dx.hypot(dy);
+                if dist < rest_break {
+                    return;
+                }
+                // 有意滑动挣脱静止锁：扣除超出用户死区的额外静止半径，避免起步瞬间突跳。
+                self.right_resting = false;
+                let rest_extra = (rest_break - self.config.mouse_deadzone).max(0.0);
+                if rest_extra > 0.0 && dist > 0.0 {
+                    let scale = ((dist - rest_extra) / dist).max(0.0);
+                    move_dx = dx * scale;
+                    move_dy = dy * scale;
+                }
+                self.right_still_x = pad.x;
+                self.right_still_y = pad.y;
+                self.right_still_since_ms = Some(now);
+            } else {
+                let still_dist = (pad.x - self.right_still_x).hypot(pad.y - self.right_still_y);
+                if still_dist > rest_rearm {
+                    self.right_still_x = pad.x;
+                    self.right_still_y = pad.y;
+                    self.right_still_since_ms = Some(now);
+                } else if let Some(since) = self.right_still_since_ms {
+                    if now.saturating_sub(since) >= Self::RIGHT_REST_REARM_MS {
+                        self.right_resting = true;
+                        self.right_last_x = pad.x;
+                        self.right_last_y = pad.y;
+                        self.right_remainder_x = 0.0;
+                        self.right_remainder_y = 0.0;
+                        self.right_haptic_dx = 0.0;
+                        self.right_haptic_dy = 0.0;
+                        return;
+                    }
+                } else {
+                    self.right_still_since_ms = Some(now);
+                }
+
+                if dx.abs() < self.config.mouse_deadzone && dy.abs() < self.config.mouse_deadzone {
+                    return;
+                }
+            }
+        } else if dx.abs() < self.config.mouse_deadzone && dy.abs() < self.config.mouse_deadzone {
             return;
         }
 
         self.right_last_x = pad.x;
         self.right_last_y = pad.y;
 
-        let mut delta_px_x = dx * self.config.mouse_sensitivity;
-        let mut delta_px_y = dy * self.config.mouse_sensitivity;
+        let mut delta_px_x = move_dx * self.config.mouse_sensitivity;
+        let mut delta_px_y = move_dy * self.config.mouse_sensitivity;
 
         if self.click_dampening_active {
             if !self.has_any_pressed_mouse_button() {
@@ -787,7 +864,7 @@ impl InputMapper {
             }
         }
 
-        self.accumulate_right_haptic((dx * dx + dy * dy).sqrt());
+        self.accumulate_right_haptic(move_dx, move_dy);
 
         let total_x = self.right_remainder_x + delta_px_x;
         let total_y = self.right_remainder_y + delta_px_y;
@@ -888,29 +965,36 @@ impl InputMapper {
         }
     }
 
-    fn accumulate_right_haptic(&mut self, distance: f64) {
+    fn accumulate_right_haptic(&mut self, dx: f64, dy: f64) {
         if !self.config.trackpad_haptics_enabled {
-            self.right_haptic_distance = 0.0;
+            self.right_haptic_dx = 0.0;
+            self.right_haptic_dy = 0.0;
             return;
         }
 
-        self.right_haptic_distance += distance;
-        if self.right_haptic_distance < Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD {
+        // 按矢量净位移累积而非标量路程：正反原地微颤会相互抵消，阻断“微抖 -> 震动 -> 更抖”的正反馈循环。
+        self.right_haptic_dx += dx;
+        self.right_haptic_dy += dy;
+        let dist = self.right_haptic_dx.hypot(self.right_haptic_dy);
+        if dist < Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD {
             return;
         }
 
         let now = self.clock.now_ms();
         if let Some(last) = self.last_right_haptic_ms {
             if now.saturating_sub(last) < Self::RIGHT_HAPTIC_MIN_INTERVAL_MS {
-                self.right_haptic_distance = Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD;
+                let scale = Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD / dist;
+                self.right_haptic_dx *= scale;
+                self.right_haptic_dy *= scale;
                 return;
             }
         }
 
-        self.right_haptic_distance -= Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD;
-        if self.right_haptic_distance > Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD {
-            self.right_haptic_distance = Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD;
-        }
+        let remainder =
+            (dist - Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD).min(Self::RIGHT_HAPTIC_DISTANCE_THRESHOLD);
+        let scale = remainder / dist;
+        self.right_haptic_dx *= scale;
+        self.right_haptic_dy *= scale;
 
         self.last_right_haptic_ms = Some(now);
         self.haptic_feedback
@@ -940,7 +1024,12 @@ impl InputMapper {
         self.right_last_y = 0.0;
         self.right_remainder_x = 0.0;
         self.right_remainder_y = 0.0;
-        self.right_haptic_distance = 0.0;
+        self.right_resting = false;
+        self.right_still_x = 0.0;
+        self.right_still_y = 0.0;
+        self.right_still_since_ms = None;
+        self.right_haptic_dx = 0.0;
+        self.right_haptic_dy = 0.0;
     }
 
     fn reset_left_touchpad(&mut self) {

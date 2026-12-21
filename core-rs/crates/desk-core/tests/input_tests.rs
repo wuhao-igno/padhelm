@@ -623,6 +623,141 @@ fn right_touchpad_haptics_disabled_silences_pulses_without_blocking_moves() {
     assert!(!inj.moves.is_empty());
 }
 
+#[test]
+fn right_touchpad_rest_lock_suppresses_micro_jitter_and_smoothly_breaks_on_intent() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 1200.0;
+    cfg.mouse_deadzone = 0.0005;
+    cfg.trackpad_haptics_enabled = true;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    // 落指后围绕落点 ±0.004 来回抖动 80 帧：静止锁应完全吞掉抖动且零震动
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    for i in 0..80 {
+        clock.advance_ms(8);
+        let offset = if i % 2 == 0 { 0.0038 } else { -0.0038 };
+        mapper.process(
+            &connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5 + offset, 0.5 - offset * 0.5)),
+            &mut inj,
+        );
+    }
+    assert!(inj.moves.is_empty(), "静止贴板微抖不应产生任何鼠标位移：{:?}", inj.moves);
+    assert_eq!(haptic.pulse_count(), 0, "静止贴板微抖不应触发触觉反馈");
+
+    // 有意滑过静止锁脱离半径（0.0055）：首帧扣除额外静止半径平滑起手，不突跳 7px
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5065, 0.5)), &mut inj);
+    assert_eq!(inj.moves, vec![(1, 0)]);
+
+    // 解锁后进入高精度滑动态：0.0015 小步精细移动立即跟手
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5080, 0.5)), &mut inj);
+    assert_eq!(inj.moves.last(), Some(&(2, 0)));
+}
+
+#[test]
+fn right_touchpad_rest_lock_rearms_after_stopping_without_blocking_slow_aim() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 1200.0;
+    cfg.mouse_deadzone = 0.0005;
+    cfg.trackpad_haptics_enabled = true;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    // 落指并解锁
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.52, 0.5)), &mut inj);
+    assert!(!inj.moves.is_empty());
+
+    // 慢速瞄准（每 40ms 稳定推 0.001，160ms 走 0.004 > 0.003）：不应被误锁，持续平滑输出
+    let mut cur_x = 0.52;
+    let before_slow = inj.moves.len();
+    for _ in 0..8 {
+        clock.advance_ms(40);
+        cur_x += 0.001;
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(cur_x, 0.5)), &mut inj);
+    }
+    assert_eq!(
+        inj.moves.len() - before_slow,
+        8,
+        "慢速连续瞄准不应被静止锁误拦截"
+    );
+
+    // 停稳在 cur_x 附近 ±0.0015 微抖超过 160ms：应自动重新进入静止防抖锁
+    for i in 0..25 {
+        clock.advance_ms(8);
+        let jitter = if i % 2 == 0 { 0.0015 } else { -0.0015 };
+        mapper.process(
+            &connected(ControllerButton::NONE, TouchpadState::UP, pad(cur_x + jitter, 0.5)),
+            &mut inj,
+        );
+    }
+
+    // 重锁后，即使抖到 ±0.004 也不应再产生位移或震动
+    let moves_after_rearm = inj.moves.len();
+    let haptics_after_rearm = haptic.pulse_count();
+    for i in 0..20 {
+        clock.advance_ms(8);
+        let jitter = if i % 2 == 0 { 0.004 } else { -0.004 };
+        mapper.process(
+            &connected(ControllerButton::NONE, TouchpadState::UP, pad(cur_x + jitter, 0.5)),
+            &mut inj,
+        );
+    }
+    assert_eq!(inj.moves.len(), moves_after_rearm, "停稳重锁后应彻底屏蔽微抖");
+    assert_eq!(haptic.pulse_count(), haptics_after_rearm, "停稳重锁后不应再触发触觉震动");
+}
+
+#[test]
+fn right_touchpad_haptics_vector_accumulation_prevents_oscillation_feedback_loop() {
+    let clock = Arc::new(ManualClock::at_2026_epoch());
+    let haptic = Arc::new(RecordingHaptic::default());
+    let mut cfg = DefaultConfig::create();
+    cfg.mouse_sensitivity = 1200.0;
+    cfg.mouse_deadzone = 0.0;
+    cfg.trackpad_haptics_enabled = true;
+
+    let mut mapper = InputMapper::with_dependencies(
+        cfg,
+        haptic.clone(),
+        clock.clone(),
+        Arc::new(NullRadialMenuHost),
+    );
+    let mut inj = RecordingInjector::default();
+
+    // 即使在 deadzone=0 下原地来回抖动 100 帧（标量路程 0.30 >> 0.045），矢量净位移始终极小，绝不误震
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.5, 0.5)), &mut inj);
+    for i in 0..100 {
+        clock.advance_ms(8);
+        let x = if i % 2 == 0 { 0.503 } else { 0.5 };
+        mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(x, 0.5)), &mut inj);
+    }
+    assert_eq!(haptic.pulse_count(), 0, "原地正反抖动不应累加触发 LRA 震动");
+
+    // 真实单向滑动超过 0.045 后应立刻触发触觉 tick
+    clock.advance_ms(8);
+    mapper.process(&connected(ControllerButton::NONE, TouchpadState::UP, pad(0.55, 0.5)), &mut inj);
+    assert_eq!(haptic.pulse_count(), 1);
+}
+
 // ------------------------------------------------------------------
 // 3. 左触摸板 2D 滚轮与 LeftPadClickGate
 // ------------------------------------------------------------------

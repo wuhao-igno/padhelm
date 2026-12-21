@@ -9,9 +9,10 @@ use desk_core::input::{MouseButtonKind, VirtualKeyCode};
 use desk_platform_mac::autostart::LaunchAgentAutoStart;
 use desk_platform_mac::mac_injector::{
     clamp_cursor_to_displays, modifier_flag_for_key, select_drag_button, virtual_key_to_cg_keycode,
-    DisplayRect, CG_DEVICE_FLAG_LEFT_ALT, CG_DEVICE_FLAG_LEFT_COMMAND, CG_DEVICE_FLAG_LEFT_SHIFT,
-    CG_DEVICE_FLAG_RIGHT_ALT, CG_DEVICE_FLAG_RIGHT_CONTROL, CG_FLAG_ALTERNATE, CG_FLAG_COMMAND,
-    CG_FLAG_CONTROL, CG_FLAG_SHIFT, DISPLAY_EDGE_EPSILON,
+    DisplayRect, MouseClickTracker, CG_DEVICE_FLAG_LEFT_ALT, CG_DEVICE_FLAG_LEFT_COMMAND,
+    CG_DEVICE_FLAG_LEFT_SHIFT, CG_DEVICE_FLAG_RIGHT_ALT, CG_DEVICE_FLAG_RIGHT_CONTROL,
+    CG_FLAG_ALTERNATE, CG_FLAG_COMMAND, CG_FLAG_CONTROL, CG_FLAG_SHIFT,
+    DEFAULT_DOUBLE_CLICK_INTERVAL_MS, DISPLAY_EDGE_EPSILON,
 };
 use desk_platform_mac::permissions::build_permissions_status;
 use desk_platform_mac::sdl3::build_sdl3_search_candidates;
@@ -110,6 +111,55 @@ fn mouse_drag_selection_prioritizes_left_then_right_then_middle() {
 
     pressed.insert(MouseButtonKind::Left);
     assert_eq!(select_drag_button(&pressed), Some(MouseButtonKind::Left));
+}
+
+#[test]
+fn mouse_click_tracker_handles_double_triple_click_drag_and_resets() {
+    let mut tracker = MouseClickTracker::new();
+    let interval = DEFAULT_DOUBLE_CLICK_INTERVAL_MS;
+
+    // 第一次单击：down/up 均为 clickState = 1
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (120.0, 24.0), 1000, interval), 1);
+    assert_eq!(tracker.drag_click_state(MouseButtonKind::Left), 1);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 1);
+
+    // 220ms 后在同一标题栏区域轻微偏移 3pt 再次按下：应递增为双击（clickState = 2）
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (123.0, 24.0), 1220, interval), 2);
+    assert_eq!(tracker.drag_click_state(MouseButtonKind::Left), 2);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 2);
+
+    // 再过 200ms 连续第三次按下：三击（clickState = 3）
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (124.0, 25.0), 1420, interval), 3);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 3);
+
+    // 超过双击时间窗口：重置为单击（1）
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (124.0, 25.0), 2100, interval), 1);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 1);
+
+    // 时间窗口内但先划出容差区再划回：不得误判为双击
+    tracker.on_cursor_moved((200.0, 25.0));
+    tracker.on_cursor_moved((124.0, 25.0));
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (124.0, 25.0), 2250, interval), 1);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 1);
+
+    // 换用右键再换回左键：均重置为 1
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Right, (124.0, 25.0), 2350, interval), 1);
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Right), 1);
+    assert_eq!(tracker.on_button_down(MouseButtonKind::Left, (124.0, 25.0), 2450, interval), 1);
+
+    // release_all 重置后清空活跃按键状态
+    tracker.reset();
+    assert_eq!(tracker.on_button_up(MouseButtonKind::Left), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn system_double_click_interval_returns_reasonable_milliseconds() {
+    let ms = desk_platform_mac::mac_ffi::system_double_click_interval_ms();
+    assert!(
+        (150..=2000).contains(&ms),
+        "系统双击间隔应在合理范围内（150..=2000ms），实际为 {ms}ms"
+    );
 }
 
 #[test]
