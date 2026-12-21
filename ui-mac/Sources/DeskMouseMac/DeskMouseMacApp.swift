@@ -1,9 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// 应用生命周期代理：确保主程序退出前优雅停止 `desk-daemon` 释放全部按键。
+/// 应用生命周期代理：
+/// - 启动时执行单实例保护，避免重复拉起多个 `desk-daemon` 抢占手柄；
+/// - 退出前优雅停止 `desk-daemon` 释放全部按键。
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     weak var viewModel: AppViewModel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let bundleId = Bundle.main.bundleIdentifier else { return }
+        let currentPid = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+            .filter { $0.processIdentifier != currentPid }
+        if let existing = others.first {
+            existing.activate(options: [])
+            NSApp.terminate(nil)
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         viewModel?.shutdown()
@@ -57,6 +70,16 @@ struct DeskMouseMacApp: App {
         Button(vm.isPaused ? "恢复 Padhelm" : "暂停 Padhelm") {
             vm.togglePause()
         }
+
+        Button(vm.keyboardVisible ? "收起浮动键盘（View）" : "打开浮动键盘（View）") {
+            vm.toggleKeyboardOverlay()
+        }
+        .disabled(vm.runtimeStatus?.state != "Active" && !vm.keyboardVisible)
+
+        Button("预览 RT 快捷轮盘") {
+            vm.previewRadial()
+        }
+        .disabled(vm.config == nil)
 
         if let cfg = vm.config {
             Toggle(

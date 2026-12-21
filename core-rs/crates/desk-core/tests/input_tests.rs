@@ -342,6 +342,76 @@ mod keyboard {
         m.process(&ControllerState::disconnected(),&mut inj);
         assert!(!m.has_active_state());
     }
+
+    #[test]
+    fn backspace_key_down_repeats_in_core_and_stops_on_cancel_lt_or_disconnect() {
+        let (mut m, clock, mut inj, mut s) = start();
+        // 行 2 最后一个键（索引 29）是「退格」
+        m.keyboard_command(1, 1, Action::KeyDown(29), &mut inj);
+        assert_eq!(inj.key_events, [(K::Backspace, true), (K::Backspace, false)]);
+        assert!(m.keyboard.is_repeating());
+
+        // 399ms 内不应重复触发
+        clock.advance_ms(399);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 2);
+
+        // 达到 400ms 触发第一次连删
+        clock.advance_ms(1);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 4);
+
+        // 随后每 60ms 连删一次
+        clock.advance_ms(60);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 6);
+
+        // 收到 CancelPress 后立即停止连删
+        m.keyboard_command(1, 1, Action::CancelPress, &mut inj);
+        assert!(!m.keyboard.is_repeating());
+        clock.advance_ms(200);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 6);
+
+        // 普通键（索引 23 = F）KeyDown 不触发也不启动连发
+        m.keyboard_command(1, 1, Action::KeyDown(23), &mut inj);
+        assert!(!m.keyboard.is_repeating());
+        assert_eq!(inj.key_events.len(), 6);
+
+        // 按住 LT 阻塞时立刻停止连删
+        m.keyboard_command(1, 1, Action::KeyDown(29), &mut inj);
+        assert!(m.keyboard.is_repeating());
+        s.left_trigger = 1.0;
+        m.process(&s, &mut inj);
+        assert!(!m.keyboard.is_repeating());
+        s.left_trigger = 0.0;
+        clock.advance_ms(500);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 8);
+
+        // 断连时立刻关闭并停止连删
+        m.keyboard_command(1, 1, Action::KeyDown(29), &mut inj);
+        assert!(m.keyboard.is_repeating());
+        m.process(&ControllerState::disconnected(), &mut inj);
+        assert!(!m.keyboard.is_repeating());
+        assert!(!m.has_active_state());
+    }
+
+    #[test]
+    fn manual_toggle_keyboard_opens_and_closes_like_view() {
+        let (mut m, _, mut inj, s) = start();
+        // 已打开时切换应关闭
+        m.toggle_keyboard();
+        assert!(!m.keyboard.event().unwrap().view.visible);
+        // 再次切换应重新打开并下发 47 个键帽
+        m.toggle_keyboard();
+        let frame = m.keyboard.event().unwrap();
+        assert!(frame.view.visible);
+        assert_eq!(frame.keys.unwrap().len(), 47);
+        m.keyboard.ready(frame.view.session);
+        m.process(&s, &mut inj);
+        assert!(m.has_active_state());
+    }
 }
 
 fn pad_up(x: f64, y: f64) -> TouchpadState {

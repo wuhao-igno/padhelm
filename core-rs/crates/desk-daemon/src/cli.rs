@@ -260,8 +260,8 @@ fn radial_presets() -> Vec<desk_core::config::RadialMenuItem> {
         ("escape", "返回", "Key: Escape"),
         ("space", "空格", "Key: Space"),
     ];
-    if cfg!(windows) {
-        actions.push(("keyboard", "触摸键盘", "SystemAction: ToggleTouchKeyboard"));
+    if cfg!(any(windows, target_os = "macos")) {
+        actions.push(("keyboard", "浮动键盘", "SystemAction: ToggleTouchKeyboard"));
     }
     actions.push(("none", "留空", "None"));
     actions.into_iter().map(|(id, label, action)| desk_core::config::RadialMenuItem {

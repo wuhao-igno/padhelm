@@ -1,6 +1,6 @@
 # 在 Mac 上构建菜单栏应用
 
-准备 macOS 13 或更高版本、支持 Swift 5.9 的 Xcode 命令行工具、Rust 和 SDL3。以下步骤以 Apple Silicon 为例。菜单栏和轮盘使用 SwiftUI，轮盘、麦克风轮换和蓝牙触觉还需要真机验证。View 暂时不能打开 Windows 版那样的[浮动键盘](keyboard-port.md)。
+准备 macOS 13 或更高版本、支持 Swift 5.9 的 Xcode 命令行工具、Rust 和 SDL3。以下步骤以 Apple Silicon 为例。菜单栏、RT 快捷轮盘、LT 组合键配置面板和 View 浮动软键盘均使用 SwiftUI 原生薄壳，复用 `desk-core` 的跨平台状态机。实体手柄的 RT 轮盘、左板选键、麦克风轮换和蓝牙触觉仍建议结合手柄做完整实测。
 
 ## 首次构建
 

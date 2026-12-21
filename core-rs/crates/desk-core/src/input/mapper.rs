@@ -450,11 +450,28 @@ impl InputMapper {
         }
     }
 
+    pub fn toggle_keyboard(&mut self) {
+        if self.keyboard.enabled && !self.radial_menu.is_open() {
+            self.keyboard.toggle(self.clock.now_ms());
+            self.reset_left_touchpad();
+        }
+    }
+
+    pub fn cancel_keyboard_repeat(&mut self) {
+        self.keyboard.cancel_repeat();
+    }
+
     pub fn keyboard_command(
         &mut self, session: u64, revision: u32, action: super::keyboard::KeyboardAction,
         injector: &mut dyn IInputInjector,
     ) {
         use super::keyboard::KeyboardAction;
+        if action == KeyboardAction::CancelPress {
+            if self.keyboard.view.session == session {
+                self.keyboard.cancel_repeat();
+            }
+            return;
+        }
         if !self.keyboard.accepts(session, revision) {
             return;
         }
@@ -467,17 +484,34 @@ impl InputMapper {
                     injector.system_action(crate::config::SystemActionType::ToggleTouchKeyboard);
                 }
             }
-            KeyboardAction::Key(id) => self.type_key(id, injector),
+            KeyboardAction::Key(id) => {
+                self.keyboard.cancel_repeat();
+                self.type_key(id, injector);
+            }
+            KeyboardAction::KeyDown(id) => {
+                if self.left_layer_active {
+                    self.keyboard.cancel_repeat();
+                    return;
+                }
+                if let Some((key, shift)) = self.keyboard.begin_key_down(id, self.clock.now_ms()) {
+                    self.emit_keyboard_stroke(key, shift, injector);
+                }
+            }
+            KeyboardAction::CancelPress => unreachable!(),
         }
+    }
+
+    fn emit_keyboard_stroke(&mut self, key: VirtualKeyCode, shift: bool, injector: &mut dyn IInputInjector) {
+        if shift { self.press_key(VirtualKeyCode::LeftShift, injector); }
+        self.press_key(key, injector);
+        self.release_key(key, injector);
+        if shift { self.release_key(VirtualKeyCode::LeftShift, injector); }
     }
 
     fn type_key(&mut self, id: usize, injector: &mut dyn IInputInjector) {
         if self.left_layer_active { return; }
         if let Some((key, shift)) = self.keyboard.activate(id) {
-            if shift { self.press_key(VirtualKeyCode::LeftShift, injector); }
-            self.press_key(key, injector);
-            self.release_key(key, injector);
-            if shift { self.release_key(VirtualKeyCode::LeftShift, injector); }
+            self.emit_keyboard_stroke(key, shift, injector);
         }
     }
 
@@ -487,6 +521,9 @@ impl InputMapper {
         if self.keyboard.timed_out(now) {
             self.keyboard_command(before.session, before.revision, super::keyboard::KeyboardAction::Fallback, injector);
             return;
+        }
+        if let Some((key, shift)) = self.keyboard.tick_repeat(now, self.left_layer_active) {
+            self.emit_keyboard_stroke(key, shift, injector);
         }
         let hit = self.keyboard.update(state, now, self.left_layer_active);
         let selected = self.keyboard.view.selected;

@@ -161,6 +161,21 @@ impl ConfigFileWatcher {
     }
 }
 
+#[cfg(windows)]
+fn current_foreground_id() -> i64 {
+    unsafe { desk_platform_win::win32_ffi::GetForegroundWindow() as i64 }
+}
+
+#[cfg(target_os = "macos")]
+fn current_foreground_id() -> i64 {
+    desk_platform_mac::frontmost_app_pid()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn current_foreground_id() -> i64 {
+    0
+}
+
 /// 运行原生守护进程主循环直到收到退出信号、`shutdown` 命令或 `stdin` EOF。
 pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
     #[cfg(windows)]
@@ -287,6 +302,8 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
     };
 
     let mut next_tick = Instant::now();
+    #[cfg(any(windows, target_os = "macos"))]
+    let mut keyboard_repeat_foreground: Option<i64> = None;
 
     while !stop_requested.load(Ordering::Acquire) {
         if let Some(ref rx) = control_rx {
@@ -294,20 +311,58 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
                 match rx.try_recv() {
                     Ok(ControlChannelMsg::Command(cmd)) => match cmd {
                         ControlCommand::KeyboardEnable => {
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "macos"))]
                             if let Some(k) = engine.keyboard_mut() { k.enable(); }
                         }
-                        ControlCommand::Keyboard { session, revision, action, foreground } => {
-                            #[cfg(windows)]
+                        ControlCommand::KeyboardToggle => {
+                            #[cfg(any(windows, target_os = "macos"))]
                             {
-                                // 只向鼠标按下时的前台窗口投递，跨应用的旧点击直接丢弃。
-                                if !matches!(action, desk_core::input::keyboard::KeyboardAction::Key(_))
-                                    || (foreground != 0 && foreground == unsafe { desk_platform_win::win32_ffi::GetForegroundWindow() } as i64)
-                                {
-                                    engine.keyboard_command(session, revision, action);
+                                keyboard_repeat_foreground = None;
+                                engine.toggle_keyboard();
+                            }
+                        }
+                        ControlCommand::Keyboard { session, revision, action, foreground } => {
+                            #[cfg(any(windows, target_os = "macos"))]
+                            {
+                                use desk_core::input::keyboard::KeyboardAction;
+                                match action {
+                                    KeyboardAction::Key(_) | KeyboardAction::KeyDown(_) => {
+                                        // 只向鼠标按下时的前台窗口/应用投递，跨应用的旧点击直接丢弃。
+                                        if foreground != 0 && foreground == current_foreground_id() {
+                                            engine.keyboard_command(session, revision, action);
+                                            if matches!(action, KeyboardAction::KeyDown(_))
+                                                && engine.keyboard_mut().is_some_and(|k| k.is_repeating())
+                                            {
+                                                keyboard_repeat_foreground = Some(foreground);
+                                            } else {
+                                                keyboard_repeat_foreground = None;
+                                            }
+                                        }
+                                    }
+                                    KeyboardAction::CancelPress => {
+                                        keyboard_repeat_foreground = None;
+                                        engine.keyboard_command(session, revision, action);
+                                    }
+                                    KeyboardAction::Fallback => {
+                                        keyboard_repeat_foreground = None;
+                                        engine.keyboard_command(session, revision, action);
+                                        #[cfg(target_os = "macos")]
+                                        if let Some(ref s) = sink {
+                                            s.log(
+                                                LogLevel::Warn,
+                                                "macOS 暂未接入系统辅助功能键盘自动切换，请在「系统设置 → 辅助功能 → 键盘」中按需开启。",
+                                            );
+                                        }
+                                    }
+                                    KeyboardAction::Ready | KeyboardAction::Dismiss => {
+                                        if matches!(action, KeyboardAction::Dismiss) {
+                                            keyboard_repeat_foreground = None;
+                                        }
+                                        engine.keyboard_command(session, revision, action);
+                                    }
                                 }
                             }
-                            #[cfg(not(windows))]
+                            #[cfg(not(any(windows, target_os = "macos")))]
                             let _ = (session, revision, action, foreground);
                         }
                         ControlCommand::Pause => engine.pause(),
@@ -345,6 +400,16 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
             engine.reload_config();
             if let Some(ref s) = sink {
                 s.log(LogLevel::Info, "检测到 config.json 变更，已触发防抖热重载。");
+            }
+        }
+
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(target_fg) = keyboard_repeat_foreground {
+            if !engine.keyboard_mut().is_some_and(|k| k.is_repeating()) {
+                keyboard_repeat_foreground = None;
+            } else if target_fg != current_foreground_id() {
+                keyboard_repeat_foreground = None;
+                engine.cancel_keyboard_repeat();
             }
         }
 

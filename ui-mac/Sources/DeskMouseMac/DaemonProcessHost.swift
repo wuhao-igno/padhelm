@@ -32,8 +32,8 @@ enum DaemonBinaryLocator {
 /// 零 FFI 托管 `desk-daemon daemon --control-stdin` 的子进程宿主。
 ///
 /// 通过标准流双向 NDJSON 通信：
-/// - 下行命令：`pause` / `resume` / `reload` / `yield` / `shutdown`；
-/// - 上行事件：`ready` / `status` / `radial` / `log`；
+/// - 下行命令：`pause` / `resume` / `reload` / `yield` / `keyboardEnable` / `keyboardToggle` / `keyboard` / `shutdown`；
+/// - 上行事件：`ready` / `status` / `radial` / `keyboard` / `microphone` / `log`；
 /// - 宿主退出或关闭 `stdin` 管道时，守护进程遇 EOF 自动优雅释放按键与手柄。
 final class DaemonProcessHost {
     var onEvent: ((DaemonControlEvent) -> Void)?
@@ -131,6 +131,32 @@ final class DaemonProcessHost {
     func sendReload() { sendRawCommand("{\"cmd\":\"reload\"}") }
     func sendYield(active: Bool) {
         sendRawCommand("{\"cmd\":\"yield\",\"active\":\(active ? "true" : "false")}")
+    }
+    func sendKeyboardEnable() { sendRawCommand("{\"cmd\":\"keyboardEnable\"}") }
+    func sendKeyboardToggle() { sendRawCommand("{\"cmd\":\"keyboardToggle\"}") }
+
+    func sendKeyboardReady(session: UInt64, revision: UInt32) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"ready\",\"foreground\":0}")
+    }
+
+    func sendKeyboardDismiss(session: UInt64, revision: UInt32) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"dismiss\",\"foreground\":0}")
+    }
+
+    func sendKeyboardFallback(session: UInt64, revision: UInt32) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"fallback\",\"foreground\":0}")
+    }
+
+    func sendKeyboardKey(session: UInt64, revision: UInt32, keyId: Int, foreground: Int64) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":{\"key\":\(keyId)},\"foreground\":\(foreground)}")
+    }
+
+    func sendKeyboardKeyDown(session: UInt64, revision: UInt32, keyId: Int, foreground: Int64) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":{\"keyDown\":\(keyId)},\"foreground\":\(foreground)}")
+    }
+
+    func sendKeyboardCancelPress(session: UInt64, revision: UInt32) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"cancelPress\",\"foreground\":0}")
     }
 
     private func sendRawCommand(_ jsonLine: String) {

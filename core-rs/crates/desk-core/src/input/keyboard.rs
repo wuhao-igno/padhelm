@@ -9,6 +9,18 @@ pub enum KeyboardAction {
     Dismiss,
     Fallback,
     Key(usize),
+    KeyDown(usize),
+    CancelPress,
+}
+
+const REPEAT_DELAY_MS: u64 = 400;
+const REPEAT_INTERVAL_MS: u64 = 60;
+const REPEAT_STALE_MS: u64 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RepeatState {
+    key_id: usize,
+    next_due_ms: u64,
 }
 
 const SHIFT: usize = 30;
@@ -73,6 +85,7 @@ pub struct Keyboard {
     keys: Vec<KeyCap>,
     latched: bool,
     awaiting_since: Option<u64>,
+    repeat: Option<RepeatState>,
 }
 
 impl Keyboard {
@@ -80,11 +93,20 @@ impl Keyboard {
         self.enabled = true;
     }
 
+    pub fn is_repeating(&self) -> bool {
+        self.repeat.is_some()
+    }
+
+    pub fn cancel_repeat(&mut self) {
+        self.repeat = None;
+    }
+
     pub(super) fn close(&mut self) {
         self.open = false;
         self.view.visible = false;
         self.latched = false;
         self.awaiting_since = None;
+        self.repeat = None;
     }
 
     pub(super) fn toggle(&mut self, now: u64) {
@@ -99,6 +121,7 @@ impl Keyboard {
             ..Default::default()
         };
         self.awaiting_since = Some(now);
+        self.repeat = None;
         self.rebuild();
     }
 
@@ -106,6 +129,7 @@ impl Keyboard {
         self.view.visible = false;
         self.latched = false;
         self.awaiting_since = None;
+        self.repeat = None;
     }
 
     pub fn ready(&mut self, session: u64) {
@@ -202,6 +226,50 @@ impl Keyboard {
             debug_assert_eq!(x, 100);
         }
         self.view.revision += 1;
+        self.repeat = None;
+    }
+
+    /// 指针按下键帽：退格键立即触发一次并启动 400ms/60ms 连发，其余键待抬起时由 `Key` 触发。
+    pub(super) fn begin_key_down(&mut self, id: usize, now: u64) -> Option<(Vk, bool)> {
+        if !self.view.visible || self.awaiting_since.is_some() || self.view.blocked {
+            self.repeat = None;
+            return None;
+        }
+        let is_backspace = self.keys.get(id).is_some_and(|cap| cap.label == "退格");
+        if !is_backspace {
+            self.repeat = None;
+            return None;
+        }
+        let stroke = self.activate(id)?;
+        self.repeat = Some(RepeatState {
+            key_id: id,
+            next_due_ms: now.saturating_add(REPEAT_DELAY_MS),
+        });
+        Some(stroke)
+    }
+
+    /// 驱动退格长按连删计时；失焦、隐藏、阻塞或长时间卡顿时立即停止连发。
+    pub(super) fn tick_repeat(&mut self, now: u64, blocked: bool) -> Option<(Vk, bool)> {
+        if blocked || !self.view.visible || self.awaiting_since.is_some() {
+            self.repeat = None;
+            return None;
+        }
+        let mut rep = self.repeat?;
+        if now < rep.next_due_ms {
+            return None;
+        }
+        if now.saturating_sub(rep.next_due_ms) >= REPEAT_STALE_MS {
+            self.repeat = None;
+            return None;
+        }
+        let stroke = self.activate(rep.key_id);
+        if stroke.is_some() {
+            rep.next_due_ms = now.saturating_add(REPEAT_INTERVAL_MS);
+            self.repeat = Some(rep);
+        } else {
+            self.repeat = None;
+        }
+        stroke
     }
 
     pub(super) fn activate(&mut self, id: usize) -> Option<(Vk, bool)> {

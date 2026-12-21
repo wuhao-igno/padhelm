@@ -842,3 +842,37 @@ fn config_file_watcher_debounces_changes_before_triggering_reload() {
     assert!(watcher.poll_should_reload(t2));
     assert!(!watcher.poll_should_reload(t2 + Duration::from_millis(30)));
 }
+
+#[test]
+fn control_protocol_parses_keyboard_toggle_keydown_and_cancel_press() {
+    use desk_core::input::keyboard::KeyboardAction;
+
+    assert_eq!(
+        parse_control_command_line(r#"{"cmd":"keyboardToggle"}"#).unwrap(),
+        ControlCommand::KeyboardToggle
+    );
+    assert_eq!(
+        parse_control_command_line(
+            r#"{"cmd":"keyboard","session":2,"revision":3,"action":{"keyDown":29},"foreground":1234}"#
+        )
+        .unwrap(),
+        ControlCommand::Keyboard {
+            session: 2,
+            revision: 3,
+            action: KeyboardAction::KeyDown(29),
+            foreground: 1234,
+        }
+    );
+    assert_eq!(
+        parse_control_command_line(
+            r#"{"cmd":"keyboard","session":2,"revision":3,"action":"cancelPress","foreground":0}"#
+        )
+        .unwrap(),
+        ControlCommand::Keyboard {
+            session: 2,
+            revision: 3,
+            action: KeyboardAction::CancelPress,
+            foreground: 0,
+        }
+    );
+}

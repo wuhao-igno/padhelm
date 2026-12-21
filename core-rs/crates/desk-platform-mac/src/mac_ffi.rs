@@ -131,6 +131,50 @@ extern "C" {
     pub fn IOHIDCheckAccess(request_type: u32) -> u32;
 }
 
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {}
+
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const c_char) -> *mut c_void;
+    fn sel_registerName(name: *const c_char) -> *mut c_void;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
+}
+
+/// 返回当前前台接收键盘输入的应用 PID（无前台应用时返回 `0`）。
+pub fn frontmost_app_pid() -> i64 {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let pid = (|| {
+            let cls = objc_getClass(c"NSWorkspace".as_ptr());
+            if cls.is_null() {
+                return 0;
+            }
+            let msg_send_id: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_send_i32: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 =
+                std::mem::transmute(objc_msgSend as *const ());
+
+            let sel_shared = sel_registerName(c"sharedWorkspace".as_ptr());
+            let workspace = msg_send_id(cls, sel_shared);
+            if workspace.is_null() {
+                return 0;
+            }
+            let sel_frontmost = sel_registerName(c"frontmostApplication".as_ptr());
+            let app = msg_send_id(workspace, sel_frontmost);
+            if app.is_null() {
+                return 0;
+            }
+            let sel_pid = sel_registerName(c"processIdentifier".as_ptr());
+            i64::from(msg_send_i32(app, sel_pid))
+        })();
+        objc_autoreleasePoolPop(pool);
+        pid
+    }
+}
+
 extern "C" {
     pub fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
     pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;

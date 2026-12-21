@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 pub enum ControlCommand {
     /// 仅支持自制键盘的桌面界面会主动声明能力。
     KeyboardEnable,
+    /// 手动切换浮动键盘开关（复用与 View 键一致的状态机）。
+    KeyboardToggle,
     Keyboard {
         session: u64,
         revision: u32,

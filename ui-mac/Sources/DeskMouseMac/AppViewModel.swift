@@ -22,7 +22,10 @@ final class AppViewModel: ObservableObject {
     @Published var presets: [RadialItem] = []
     @Published var devices: [InputDevice] = []
     @Published var radialBusy = false
+    @Published var leftLayerBusy = false
+    @Published var keyboardVisible = false
     private let overlay = RadialOverlay()
+    private var keyboardOverlay: KeyboardOverlay?
 
     func refreshRadial() {
         guard !radialBusy else { return }
@@ -44,10 +47,72 @@ final class AppViewModel: ObservableObject {
         Task {
             defer { radialBusy = false }
             do {
-                config = try await cli.editRadial(args)
+                let updated = try await cli.editRadial(args)
+                config = updated
                 lastErrorBanner = nil
+                appendLog(
+                    level: "info",
+                    message: "已更新 RT 轮盘（enabled=\(updated.rightTriggerHold.enabled)，cmd=\(args.joined(separator: " "))）并发送热重载。"
+                )
                 host.sendReload()
-            } catch { lastErrorBanner = error.localizedDescription }
+            } catch {
+                lastErrorBanner = error.localizedDescription
+                appendLog(level: "error", message: "更新 RT 轮盘失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func previewRadial() {
+        guard let rt = config?.rightTriggerHold else { return }
+        overlay.preview(
+            items: rt.radialMenu.items,
+            rotation: rt.radialMenu.rotationOffsetDegrees
+        )
+    }
+
+    func toggleKeyboardOverlay() {
+        host.sendKeyboardToggle()
+    }
+
+    func updateLeftLayerBinding(button: String, action: String) {
+        guard !leftLayerBusy else { return }
+        leftLayerBusy = true
+        Task {
+            defer { leftLayerBusy = false }
+            do {
+                config = try await cli.bindButton(button: button, action: action, layer: "leftTrigger")
+                lastErrorBanner = nil
+                lastActionNotice = "已更新 LT 组合键绑定并热重载。"
+                host.sendReload()
+            } catch {
+                lastErrorBanner = error.localizedDescription
+                appendLog(level: "error", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func resetLeftLayerBindings() {
+        guard !leftLayerBusy else { return }
+        leftLayerBusy = true
+        Task {
+            defer { leftLayerBusy = false }
+            do {
+                var latest = try await cli.setConfig(key: "leftTriggerHold.enabled", value: "true")
+                let defaultButtons = Set(LeftTriggerSlotSpec.defaultBindings.map { $0.button.lowercased() })
+                for (btn, act) in latest.leftTriggerHold.bindings where act != "None" && !defaultButtons.contains(btn.lowercased()) {
+                    latest = try await cli.bindButton(button: btn, action: "None", layer: "leftTrigger")
+                }
+                for item in LeftTriggerSlotSpec.defaultBindings {
+                    latest = try await cli.bindButton(button: item.button, action: item.action, layer: "leftTrigger")
+                }
+                config = latest
+                lastErrorBanner = nil
+                lastActionNotice = "已恢复默认 LT 组合键（A=空格、B=删除、Y=Option+Tab 切窗口）并热重载。"
+                host.sendReload()
+            } catch {
+                lastErrorBanner = error.localizedDescription
+                appendLog(level: "error", message: error.localizedDescription)
+            }
         }
     }
 
@@ -71,10 +136,23 @@ final class AppViewModel: ObservableObject {
     private var isShuttingDown = false
 
     init() {
+        if Self.hasExistingInstance() {
+            isShuttingDown = true
+            return
+        }
         refreshPermissions()
         wireDaemonHost()
         startDaemonAndLoadInitialState()
         startPermissionPolling()
+    }
+
+    private static func hasExistingInstance() -> Bool {
+        guard let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty else {
+            return false
+        }
+        let myPid = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+            .contains { $0.processIdentifier != myPid }
     }
 
     var menuBarIconName: String {
@@ -103,6 +181,9 @@ final class AppViewModel: ObservableObject {
         isShuttingDown = true
         permissionTimer?.invalidate()
         permissionTimer = nil
+        overlay.dismiss()
+        keyboardOverlay?.hide()
+        keyboardVisible = false
         host.stop()
     }
 
@@ -225,7 +306,9 @@ final class AppViewModel: ObservableObject {
                 case .ready(let pid, let version):
                     self.daemonReadyVersion = version
                     self.lastErrorBanner = nil
+                    self.host.sendKeyboardEnable()
                     self.appendLog(level: "info", message: "desk-daemon v\(version) 已就绪（PID \(pid)）。")
+                    self.refreshRadial()
                 case .status(let status):
                     self.runtimeStatus = status
                 case .log(let level, let message):
@@ -233,6 +316,8 @@ final class AppViewModel: ObservableObject {
                 case .radial(let action, let session, let index, let items):
                     self.overlay.update(action, session, index, items,
                         self.config?.rightTriggerHold.radialMenu.rotationOffsetDegrees ?? 0)
+                case .keyboard(let frame):
+                    self.handleKeyboardFrame(frame)
                 case .microphone(let ok, let message):
                     self.overlay.notify(ok, message)
                     self.appendLog(level: ok ? "info" : "warn", message: message)
@@ -247,12 +332,43 @@ final class AppViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, !self.isShuttingDown else { return }
                 self.overlay.dismiss()
+                self.keyboardOverlay?.hide()
+                self.keyboardVisible = false
                 self.appendLog(level: "warn", message: "desk-daemon 意外退出（退出码 \(code)），2 秒后自动拉起…")
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !self.isShuttingDown else { return }
                 self.startDaemonOnly()
             }
         }
+    }
+
+    private func handleKeyboardFrame(_ frame: KeyboardFrameDTO) {
+        if !frame.visible {
+            keyboardOverlay?.hide()
+            keyboardVisible = false
+            return
+        }
+        if keyboardOverlay == nil {
+            keyboardOverlay = KeyboardOverlay(callbacks: .init(
+                onReady: { [weak self] st in
+                    self?.host.sendKeyboardReady(session: st.session, revision: st.revision)
+                },
+                onDismiss: { [weak self] st in
+                    self?.host.sendKeyboardDismiss(session: st.session, revision: st.revision)
+                },
+                onKey: { [weak self] st, id, fg in
+                    self?.host.sendKeyboardKey(session: st.session, revision: st.revision, keyId: id, foreground: fg)
+                },
+                onKeyDown: { [weak self] st, id, fg in
+                    self?.host.sendKeyboardKeyDown(session: st.session, revision: st.revision, keyId: id, foreground: fg)
+                },
+                onCancelPress: { [weak self] st in
+                    self?.host.sendKeyboardCancelPress(session: st.session, revision: st.revision)
+                }
+            ))
+        }
+        keyboardOverlay?.display(frame)
+        keyboardVisible = true
     }
 
     private func startDaemonAndLoadInitialState() {
@@ -288,10 +404,42 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private static let logFileURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("Padhelm.log")
+    }()
+
+    private static let logDateFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
     private func appendLog(level: String, message: String) {
-        logs.append(LogEntry(timestamp: Date(), level: level, message: message))
+        let now = Date()
+        logs.append(LogEntry(timestamp: now, level: level, message: message))
         if logs.count > 50 {
             logs.removeFirst(logs.count - 50)
+        }
+        let line = "\(Self.logDateFormatter.string(from: now)) [\(level.uppercased())] \(message)\n"
+        if let data = line.data(using: .utf8) {
+            let url = Self.logFileURL
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? UInt64,
+               size > 131_072
+            {
+                try? data.write(to: url, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: url.path),
+                      let fh = try? FileHandle(forWritingTo: url)
+            {
+                defer { try? fh.close() }
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+            } else {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 }

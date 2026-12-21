@@ -45,6 +45,110 @@ struct LeftTriggerHoldDTO: Codable, Equatable {
     var exitThreshold: Double
     var fallthroughToBase: Bool
     var bindings: [String: String]
+
+    /// 统计有效（非 `"None"`）的 LT 槽位绑定数。
+    var effectiveBindingCount: Int {
+        bindings.values.filter { !$0.isEmpty && $0 != "None" }.count
+    }
+}
+
+/// 浮动键盘单个键帽布局（由 Rust `desk-core::input::keyboard::KeyCap` 统一下发）。
+struct KeyboardCapDTO: Codable, Equatable {
+    let row: UInt8
+    let x: UInt8
+    let width: UInt8
+    let label: String
+}
+
+/// 浮动键盘实时状态帧（由 Rust `desk-core::input::keyboard::KeyboardEvent` 统一下发）。
+struct KeyboardFrameDTO: Codable, Equatable {
+    let session: UInt64
+    let revision: UInt32
+    let visible: Bool
+    let selected: Int?
+    let shift: Bool
+    let symbols: Bool
+    let blocked: Bool
+    let pressed: Bool
+    let keys: [KeyboardCapDTO]?
+}
+
+/// macOS 常用按键动作预设项（用于 LT 组合键配置面板）。
+struct MacActionOption: Identifiable, Equatable {
+    let label: String
+    let shortLabel: String
+    let action: String
+    var id: String { action }
+
+    init(label: String, shortLabel: String? = nil, action: String) {
+        self.label = label
+        self.shortLabel = shortLabel ?? label
+        self.action = action
+    }
+
+    static let presets: [MacActionOption] = [
+        MacActionOption(label: "未绑定（回落基础键位）", shortLabel: "未绑定", action: "None"),
+        MacActionOption(label: "Backspace（删除）", shortLabel: "Backspace 删除", action: "Key: Backspace"),
+        MacActionOption(label: "Space（空格）", shortLabel: "Space 空格", action: "Key: Space"),
+        MacActionOption(label: "切换窗口（Option+Tab）", shortLabel: "Option+Tab 切窗", action: "KeyCombo: LeftAlt+Tab"),
+        MacActionOption(label: "切换应用（Cmd+Tab）", shortLabel: "Cmd+Tab 切应用", action: "KeyCombo: LeftWindows+Tab"),
+        MacActionOption(label: "复制（Cmd+C）", shortLabel: "Cmd+C 复制", action: "KeyCombo: LeftWindows+C"),
+        MacActionOption(label: "粘贴（Cmd+V）", shortLabel: "Cmd+V 粘贴", action: "KeyCombo: LeftWindows+V"),
+        MacActionOption(label: "撤销（Cmd+Z）", shortLabel: "Cmd+Z 撤销", action: "KeyCombo: LeftWindows+Z"),
+        MacActionOption(label: "关闭标签（Cmd+W）", shortLabel: "Cmd+W 关标签", action: "KeyCombo: LeftWindows+W"),
+        MacActionOption(label: "保存（Cmd+S）", shortLabel: "Cmd+S 保存", action: "KeyCombo: LeftWindows+S"),
+        MacActionOption(label: "截图（Ctrl+Cmd+A）", shortLabel: "Ctrl+Cmd+A 截图", action: "KeyCombo: LeftControl+LeftWindows+A"),
+        MacActionOption(label: "Enter（回车）", shortLabel: "Enter 回车", action: "Key: Return"),
+        MacActionOption(label: "Esc（取消）", shortLabel: "Esc 取消", action: "Key: Escape"),
+        MacActionOption(label: "Tab", action: "Key: Tab"),
+        MacActionOption(label: "右 Option（语音热键）", shortLabel: "右 Option", action: "Key: RightAlt"),
+        MacActionOption(label: "右 Ctrl", action: "Key: RightControl"),
+        MacActionOption(label: "鼠标左键", action: "MouseButton: Left"),
+        MacActionOption(label: "鼠标右键", action: "MouseButton: Right"),
+        MacActionOption(label: "鼠标中键", action: "MouseButton: Middle"),
+        MacActionOption(label: "方向键 上", action: "Key: Up"),
+        MacActionOption(label: "方向键 下", action: "Key: Down"),
+        MacActionOption(label: "方向键 左", action: "Key: Left"),
+        MacActionOption(label: "方向键 右", action: "Key: Right"),
+        MacActionOption(label: "PageUp（上翻页）", shortLabel: "PageUp", action: "Key: PageUp"),
+        MacActionOption(label: "PageDown（下翻页）", shortLabel: "PageDown", action: "Key: PageDown"),
+        MacActionOption(label: "音量+", action: "Key: VolumeUp"),
+        MacActionOption(label: "音量-", action: "Key: VolumeDown"),
+        MacActionOption(label: "静音", action: "Key: VolumeMute"),
+        MacActionOption(label: "切换浮动键盘", shortLabel: "浮动键盘", action: "SystemAction: ToggleTouchKeyboard"),
+        MacActionOption(label: "切换麦克风", shortLabel: "切换麦克风", action: "SystemAction: CycleMicrophone"),
+    ]
+
+    static func displayLabel(for action: String?) -> String {
+        guard let action, !action.isEmpty, action != "None" else {
+            return "未绑定"
+        }
+        return presets.first(where: { $0.action == action })?.shortLabel ?? action
+    }
+}
+
+/// LT 组合键面板展示的 8 个常用手柄槽位。
+struct LeftTriggerSlotSpec: Identifiable {
+    let canonicalButton: String
+    let title: String
+    var id: String { canonicalButton }
+
+    static let all: [LeftTriggerSlotSpec] = [
+        LeftTriggerSlotSpec(canonicalButton: "South", title: "LT + A（South）"),
+        LeftTriggerSlotSpec(canonicalButton: "East", title: "LT + B（East）"),
+        LeftTriggerSlotSpec(canonicalButton: "West", title: "LT + X（West）"),
+        LeftTriggerSlotSpec(canonicalButton: "North", title: "LT + Y（North）"),
+        LeftTriggerSlotSpec(canonicalButton: "DPadUp", title: "LT + 十字键 上"),
+        LeftTriggerSlotSpec(canonicalButton: "DPadDown", title: "LT + 十字键 下"),
+        LeftTriggerSlotSpec(canonicalButton: "DPadLeft", title: "LT + 十字键 左"),
+        LeftTriggerSlotSpec(canonicalButton: "DPadRight", title: "LT + 十字键 右"),
+    ]
+
+    static let defaultBindings: [(button: String, action: String)] = [
+        ("East", "Key: Backspace"),
+        ("South", "Key: Space"),
+        ("North", "KeyCombo: LeftAlt+Tab"),
+    ]
 }
 
 struct RadialItem: Codable, Equatable {
@@ -112,6 +216,7 @@ enum DaemonControlEvent {
     case status(RuntimeStatusDTO)
     case log(level: String, message: String)
     case radial(action: String, sessionId: UInt64, activeIndex: Int, items: [RadialItem])
+    case keyboard(KeyboardFrameDTO)
     case microphone(Bool, String)
     case unknown(raw: String)
 }
@@ -128,6 +233,7 @@ struct RawControlEventEnvelope: Decodable {
     let sessionId: UInt64?
     let activeIndex: Int?
     let items: [RadialItem]?
+    let state: KeyboardFrameDTO?
     let ok: Bool?
 
     func toEvent(raw: String) -> DaemonControlEvent {
@@ -142,6 +248,11 @@ struct RawControlEventEnvelope: Decodable {
         case "log":
             return .log(level: level ?? "info", message: message ?? "")
         case "microphone": return .microphone(ok ?? false, message ?? "")
+        case "keyboard":
+            if let state {
+                return .keyboard(state)
+            }
+            return .unknown(raw: raw)
         case "radial":
             return .radial(
                 action: action ?? "",

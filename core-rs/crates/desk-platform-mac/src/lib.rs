@@ -21,6 +21,8 @@ pub mod sdl3;
 pub mod steam_probe;
 
 pub use autostart::LaunchAgentAutoStart;
+#[cfg(target_os = "macos")]
+pub use mac_ffi::frontmost_app_pid;
 pub use mac_injector::{
     modifier_flag_for_key, virtual_key_to_cg_keycode, MacCgInputInjector, SCROLL_PIXELS_PER_DETENT,
 };

@@ -343,6 +343,18 @@ where
         }
     }
 
+    pub fn toggle_keyboard(&mut self) {
+        if let Some(mapper) = &mut self.mapper {
+            mapper.toggle_keyboard();
+        }
+    }
+
+    pub fn cancel_keyboard_repeat(&mut self) {
+        if let Some(mapper) = &mut self.mapper {
+            mapper.cancel_keyboard_repeat();
+        }
+    }
+
     /// 推进一个轮询周期（由宿主的 8ms 循环或离线集成测试直接调用）。
     pub fn tick(&mut self) {
         if !self.running {
