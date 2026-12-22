@@ -17,10 +17,37 @@ const REPEAT_DELAY_MS: u64 = 400;
 const REPEAT_INTERVAL_MS: u64 = 60;
 const REPEAT_STALE_MS: u64 = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RepeatState {
-    key_id: usize,
-    next_due_ms: u64,
+/// 指针退格和 LT+B 独立计时。轮询卡顿时不追补错过的次数。
+#[derive(Default)]
+pub(super) struct BackspaceRepeat {
+    next_due_ms: Option<u64>,
+}
+
+impl BackspaceRepeat {
+    pub(super) fn start(&mut self, now: u64) {
+        self.next_due_ms = Some(now.saturating_add(REPEAT_DELAY_MS));
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.next_due_ms = None;
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.next_due_ms.is_some()
+    }
+
+    pub(super) fn tick(&mut self, now: u64) -> bool {
+        let Some(due) = self.next_due_ms else { return false };
+        if now < due {
+            return false;
+        }
+        if now - due >= REPEAT_STALE_MS {
+            self.cancel();
+            return false;
+        }
+        self.next_due_ms = Some(now.saturating_add(REPEAT_INTERVAL_MS));
+        true
+    }
 }
 
 const SHIFT: usize = 30;
@@ -89,7 +116,9 @@ pub struct Keyboard {
     latched: bool,
     right_latched: bool,
     awaiting_since: Option<u64>,
-    repeat: Option<RepeatState>,
+    repeat: BackspaceRepeat,
+    trigger_shift: bool,
+    one_shot_shift: bool,
 }
 
 impl Keyboard {
@@ -107,11 +136,11 @@ impl Keyboard {
     }
 
     pub fn is_repeating(&self) -> bool {
-        self.repeat.is_some()
+        self.repeat.active()
     }
 
     pub fn cancel_repeat(&mut self) {
-        self.repeat = None;
+        self.repeat.cancel();
     }
 
     pub(super) fn close(&mut self) {
@@ -124,7 +153,7 @@ impl Keyboard {
         self.latched = false;
         self.right_latched = false;
         self.awaiting_since = None;
-        self.repeat = None;
+        self.repeat.cancel();
     }
 
     pub(super) fn toggle(&mut self, now: u64) {
@@ -134,6 +163,8 @@ impl Keyboard {
         }
         let dual_pad = self.view.dual_pad;
         self.open = true;
+        self.trigger_shift = false;
+        self.one_shot_shift = false;
         self.view = KeyboardView {
             session: self.view.session.wrapping_add(1),
             visible: true,
@@ -143,7 +174,7 @@ impl Keyboard {
         self.latched = false;
         self.right_latched = false;
         self.awaiting_since = Some(now);
-        self.repeat = None;
+        self.repeat.cancel();
         self.rebuild();
     }
 
@@ -156,7 +187,7 @@ impl Keyboard {
         self.latched = false;
         self.right_latched = false;
         self.awaiting_since = None;
-        self.repeat = None;
+        self.repeat.cancel();
     }
 
     pub fn ready(&mut self, session: u64) {
@@ -264,7 +295,15 @@ impl Keyboard {
         (left_hit, right_hit)
     }
 
+    pub(super) fn set_trigger_shift(&mut self, active: bool) {
+        self.trigger_shift = active;
+        if self.view.shift != (active || self.one_shot_shift) {
+            self.rebuild();
+        }
+    }
+
     fn rebuild(&mut self) {
+        self.view.shift = self.trigger_shift || self.one_shot_shift;
         self.keys.clear();
         let rows = if self.view.symbols { SYMBOLS } else { ROWS };
         for (row, line) in rows.iter().enumerate() {
@@ -293,50 +332,32 @@ impl Keyboard {
             debug_assert_eq!(x, 100);
         }
         self.view.revision += 1;
-        self.repeat = None;
+        self.repeat.cancel();
     }
 
     /// 指针按下键帽：退格键立即触发一次并启动 400ms/60ms 连发，其余键待抬起时由 `Key` 触发。
     pub(super) fn begin_key_down(&mut self, id: usize, now: u64) -> Option<(Vk, bool)> {
         if !self.view.visible || self.awaiting_since.is_some() || self.view.blocked {
-            self.repeat = None;
+            self.repeat.cancel();
             return None;
         }
         let is_backspace = self.keys.get(id).is_some_and(|cap| cap.label == "退格");
         if !is_backspace {
-            self.repeat = None;
+            self.repeat.cancel();
             return None;
         }
         let stroke = self.activate(id)?;
-        self.repeat = Some(RepeatState {
-            key_id: id,
-            next_due_ms: now.saturating_add(REPEAT_DELAY_MS),
-        });
+        self.repeat.start(now);
         Some(stroke)
     }
 
     /// 驱动退格长按连删计时；失焦、隐藏、阻塞或长时间卡顿时立即停止连发。
     pub(super) fn tick_repeat(&mut self, now: u64, blocked: bool) -> Option<(Vk, bool)> {
         if blocked || !self.view.visible || self.awaiting_since.is_some() {
-            self.repeat = None;
+            self.repeat.cancel();
             return None;
         }
-        let mut rep = self.repeat?;
-        if now < rep.next_due_ms {
-            return None;
-        }
-        if now.saturating_sub(rep.next_due_ms) >= REPEAT_STALE_MS {
-            self.repeat = None;
-            return None;
-        }
-        let stroke = self.activate(rep.key_id);
-        if stroke.is_some() {
-            rep.next_due_ms = now.saturating_add(REPEAT_INTERVAL_MS);
-            self.repeat = Some(rep);
-        } else {
-            self.repeat = None;
-        }
-        stroke
+        self.repeat.tick(now).then_some((Vk::Backspace, false))
     }
 
     pub(super) fn activate(&mut self, id: usize) -> Option<(Vk, bool)> {
@@ -346,10 +367,13 @@ impl Keyboard {
         let cap = self.keys.get(id)?;
         if id == SHIFT || id == SYMBOL {
             if id == SHIFT {
-                self.view.shift = !self.view.shift;
+                if self.trigger_shift {
+                    return None;
+                }
+                self.one_shot_shift = !self.one_shot_shift;
             } else {
                 self.view.symbols = !self.view.symbols;
-                self.view.shift = false;
+                self.one_shot_shift = false;
             }
             self.rebuild();
             return None;
@@ -357,7 +381,7 @@ impl Keyboard {
         let (key, shift) = match cap.label.as_str() {
             // 主层的 + 对应物理 =/+ 键，输入法翻页不附带 Shift。符号层仍输入字面加号。
             "+" if !self.view.symbols => (Vk::Equals, self.view.shift),
-            // 独立的语言/中英文切换键：直接发送真实单键 Shift / Ctrl 按下抬起，不走粘滞大写层。
+            // 语言切换独立短按，由映射器定时松开，不走大写层。
             "⇧切" => (Vk::LeftShift, false),
             "Ctrl切" => (Vk::LeftControl, false),
             "空格" => (Vk::Space, false),
@@ -367,8 +391,8 @@ impl Keyboard {
             "→" => (Vk::Right, false),
             s => stroke(s.chars().next()?, self.view.shift)?,
         };
-        if self.view.shift && key != Vk::Backspace {
-            self.view.shift = false;
+        if self.one_shot_shift && key != Vk::Backspace {
+            self.one_shot_shift = false;
             self.rebuild();
         }
         Some((key, shift))

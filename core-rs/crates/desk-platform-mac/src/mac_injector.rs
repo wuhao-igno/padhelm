@@ -756,6 +756,11 @@ impl IInputInjector for MacCgInputInjector {
         self.click_tracker.reset();
     }
 
+    #[cfg(target_os = "macos")]
+    fn foreground_id(&self) -> Option<i64> {
+        Some(mac_ffi::frontmost_app_pid())
+    }
+
     fn is_foreground_elevated(&self) -> bool {
         // macOS 不存在 Windows UIPI 完整性级别概念（SecurityAgent 属于系统级安全输入隔离）
         false

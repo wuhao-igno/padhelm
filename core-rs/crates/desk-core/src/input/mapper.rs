@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::{AppConfig, KeyCombo};
-use super::keyboard::Keyboard;
+use super::keyboard::{BackspaceRepeat, Keyboard};
 use crate::input::{
     ActionBindingCompat, ControllerButton, ControllerButtonCatalog, ControllerState,
     IHapticFeedback, IInputInjector, IRadialMenuHost, LeftPadClickGate, MouseButtonKind,
@@ -35,6 +35,9 @@ pub struct InputMapper {
     last_buttons: ControllerButton,
     suppressed_until_release: ControllerButton,
     left_layer_active: bool,
+    lt_backspace: BackspaceRepeat,
+    lt_foreground: i64,
+    language_press: Option<LanguagePress>,
 
     right_touch_active: bool,
     right_last_x: f64,
@@ -64,7 +67,16 @@ pub struct InputMapper {
     click_damp_accum_y: f64,
 }
 
+struct LanguagePress {
+    key: VirtualKeyCode,
+    release_ms: u64,
+    foreground: Option<i64>,
+}
+
 impl InputMapper {
+    // 豆包拼音会忽略同一帧内按下又抬起的独立 Shift。
+    const LANGUAGE_TAP_MS: u64 = 80;
+
     /// 右触控板每滑过约 `0.045` 的归一化矢量净位移，发一次触觉 tick。
     const RIGHT_HAPTIC_DISTANCE_THRESHOLD: f64 = 0.045;
     /// 右触控板两次触觉之间的最小间隔（毫秒）。
@@ -132,6 +144,9 @@ impl InputMapper {
             last_buttons: ControllerButton::NONE,
             suppressed_until_release: ControllerButton::NONE,
             left_layer_active: false,
+            lt_backspace: BackspaceRepeat::default(),
+            lt_foreground: 0,
+            language_press: None,
             right_touch_active: false,
             right_last_x: 0.0,
             right_last_y: 0.0,
@@ -269,6 +284,12 @@ impl InputMapper {
                 }
             }
         }
+        if self.language_press.as_ref().is_some_and(|press| {
+            !self.keyboard.open || self.clock.now_ms() >= press.release_ms
+                || injector.foreground_id() != press.foreground
+        }) {
+            self.release_language_key(injector);
+        }
         self.process_layers(state, injector);
         if self.radial_menu.is_open() || self.screenshot_due_ms.is_some() {
             self.keyboard.suspend();
@@ -276,6 +297,7 @@ impl InputMapper {
             return;
         }
         self.process_buttons(state.buttons, injector);
+        self.tick_lt_backspace(state, injector);
         let dual_pad_typing = self.keyboard.open && self.config.keyboard_dual_pad;
         if !dual_pad_typing {
             self.process_right_touchpad(state.right_touchpad, injector);
@@ -413,6 +435,8 @@ impl InputMapper {
     }
 
     fn release_held_actions_only(&mut self, injector: &mut dyn IInputInjector) {
+        self.lt_backspace.cancel();
+        self.release_language_key(injector);
         let held: Vec<(ActionBindingCompat, usize)> =
             self.action_refs.iter().map(|(&b, &c)| (b, c)).collect();
         let layer_mods: Vec<VirtualKeyCode> = std::mem::take(&mut self.left_layer_held_modifiers);
@@ -474,6 +498,7 @@ impl InputMapper {
 
     pub fn toggle_keyboard(&mut self) {
         if self.keyboard.enabled && !self.radial_menu.is_open() {
+            self.lt_backspace.cancel();
             self.keyboard.toggle(self.clock.now_ms());
             self.reset_left_touchpad();
             if self.config.keyboard_dual_pad {
@@ -497,12 +522,18 @@ impl InputMapper {
             }
             return;
         }
+        // LT 可在浮层首次绘制时改变布局。就绪只确认会话，点击仍严格校验布局。
+        if action == KeyboardAction::Ready {
+            self.keyboard.ready(session);
+            return;
+        }
         if !self.keyboard.accepts(session, revision) {
             return;
         }
         match action {
-            KeyboardAction::Ready => self.keyboard.ready(session),
             KeyboardAction::Dismiss | KeyboardAction::Fallback => {
+                self.release_language_key(injector);
+                self.lt_backspace.cancel();
                 self.keyboard.close();
                 self.reset_left_touchpad();
                 if self.config.keyboard_dual_pad {
@@ -517,19 +548,32 @@ impl InputMapper {
                 self.type_key(id, injector);
             }
             KeyboardAction::KeyDown(id) => {
-                if self.left_layer_active {
-                    self.keyboard.cancel_repeat();
-                    return;
-                }
                 if let Some((key, shift)) = self.keyboard.begin_key_down(id, self.clock.now_ms()) {
+                    self.lt_backspace.cancel();
                     self.emit_keyboard_stroke(key, shift, injector);
                 }
             }
-            KeyboardAction::CancelPress => unreachable!(),
+            KeyboardAction::Ready | KeyboardAction::CancelPress => unreachable!(),
+        }
+    }
+
+    fn release_language_key(&mut self, injector: &mut dyn IInputInjector) {
+        if let Some(press) = self.language_press.take() {
+            self.release_key(press.key, injector);
         }
     }
 
     fn emit_keyboard_stroke(&mut self, key: VirtualKeyCode, shift: bool, injector: &mut dyn IInputInjector) {
+        self.release_language_key(injector);
+        if matches!(key, VirtualKeyCode::LeftShift | VirtualKeyCode::LeftControl) {
+            self.press_key(key, injector);
+            self.language_press = Some(LanguagePress {
+                key,
+                release_ms: self.clock.now_ms().saturating_add(Self::LANGUAGE_TAP_MS),
+                foreground: injector.foreground_id(),
+            });
+            return;
+        }
         if shift { self.press_key(VirtualKeyCode::LeftShift, injector); }
         self.press_key(key, injector);
         self.release_key(key, injector);
@@ -537,7 +581,6 @@ impl InputMapper {
     }
 
     fn type_key(&mut self, id: usize, injector: &mut dyn IInputInjector) {
-        if self.left_layer_active { return; }
         if let Some((key, shift)) = self.keyboard.activate(id) {
             self.emit_keyboard_stroke(key, shift, injector);
         }
@@ -550,10 +593,13 @@ impl InputMapper {
             self.keyboard_command(before.session, before.revision, super::keyboard::KeyboardAction::Fallback, injector);
             return;
         }
-        if let Some((key, shift)) = self.keyboard.tick_repeat(now, self.left_layer_active) {
+        // LT 本身只改变键帽，LT+Y 等快捷键实际持有修饰键时才阻塞打字。
+        let blocked = !self.left_layer_held_modifiers.is_empty();
+        self.keyboard.set_trigger_shift(self.left_layer_active);
+        if let Some((key, shift)) = self.keyboard.tick_repeat(now, blocked) {
             self.emit_keyboard_stroke(key, shift, injector);
         }
-        let (left_hit, right_hit) = self.keyboard.update(state, now, self.left_layer_active);
+        let (left_hit, right_hit) = self.keyboard.update(state, now, blocked);
         let view = self.keyboard.view;
         if let Some(id) = left_hit {
             self.pulse_trackpad_click_haptic(TrackpadSide::Left);
@@ -645,8 +691,38 @@ impl InputMapper {
         self.last_buttons = buttons;
     }
 
+    fn tick_lt_backspace(&mut self, state: &ControllerState, injector: &mut dyn IInputInjector) {
+        if !self.lt_backspace.active() {
+            return;
+        }
+        if !state.is_pressed(ControllerButton::EAST)
+            || !self.held_key_refs.is_empty()
+            || injector.foreground_id() != Some(self.lt_foreground)
+        {
+            self.lt_backspace.cancel();
+        } else if self.lt_backspace.tick(self.clock.now_ms()) {
+            self.emit_keyboard_stroke(VirtualKeyCode::Backspace, false, injector);
+        }
+    }
+
     fn handle_button_down(&mut self, button: ControllerButton, injector: &mut dyn IInputInjector) {
         let binding = self.resolve_binding(button);
+        // 已知前台时由核心逐次点按，避免平台自动重复与软件连删叠加。
+        if self.left_layer_active
+            && button == ControllerButton::EAST
+            && binding.as_key() == Some(VirtualKeyCode::Backspace)
+        {
+            if let Some(target) = injector.foreground_id() {
+                self.suppressed_until_release |= button;
+                self.keyboard.cancel_repeat();
+                if target != 0 {
+                    self.emit_keyboard_stroke(VirtualKeyCode::Backspace, false, injector);
+                    self.lt_foreground = target;
+                    self.lt_backspace.start(self.clock.now_ms());
+                }
+                return;
+            }
+        }
         if binding.is_none() {
             return;
         }
@@ -697,6 +773,8 @@ impl InputMapper {
     }
 
     fn emit_down(&mut self, binding: ActionBindingCompat, injector: &mut dyn IInputInjector) {
+        // 只在确实要发下一个动作时提前松键，触控板轻压后补报的实体点击不算新动作。
+        self.release_language_key(injector);
         if let Some(key) = binding.as_key() {
             self.press_key(key, injector);
         } else if let Some(combo) = binding.as_key_combo() {
@@ -724,11 +802,7 @@ impl InputMapper {
             self.click_damp_accum_y = 0.0;
         } else if let Some(action) = binding.as_system_action() {
             if action == crate::config::SystemActionType::ToggleTouchKeyboard && self.keyboard.enabled {
-                self.keyboard.toggle(self.clock.now_ms());
-                self.reset_left_touchpad();
-                if self.config.keyboard_dual_pad {
-                    self.reset_right_touchpad();
-                }
+                self.toggle_keyboard();
             } else if action == crate::config::SystemActionType::ToggleKeyboardDualPad {
                 let next = !self.config.keyboard_dual_pad;
                 self.config.keyboard_dual_pad = next;

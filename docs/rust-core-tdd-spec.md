@@ -36,7 +36,7 @@ cargo test -p desk-core -p desk-steamsync -p desk-platform-mac -p desk-daemon
 - [输入映射](../core-rs/crates/desk-core/tests/input_tests.rs)要验证首次触摸不跳动，单击后位移累计达到 18 像素才拖动。右板滑动累计约 0.045 个归一化单位且间隔至少 18 毫秒才反馈一次。左板以 1.5 倍主轴比例过滤斜滑，滚轮反馈间隔至少 25 毫秒。
 - 给左板按压绑定动作后，实际滚动或位移达到 0.06 才启动 120 毫秒的误按保护。按压去抖为 75 毫秒。接受按压后暂停滚动，松手清空余量。
 - 测 LT 和 RT 时，在按住其他键的情况下切层。旧层按键应释放，仍按住的物理键不能触发第二次。RT 优先于 LT，测试右摇杆经过 7 和 0 号扇区的交界、回中、空位、断连和暂停。截图动作要等浮层隐藏后再发送。
-- [键盘](keyboard-port.md)的按压阈值为 8%，保持按下直到压力低于 3.5% 或抬手。实体点击与压力信号重叠时只触发一次。测旧会话点击、界面未就绪、重载、失焦和退格停删。右板压力合并和退格计时目前仍有 Windows 专用代码。
+- [键盘](keyboard-port.md)的按压阈值为 8%，保持按下直到压力低于 3.5% 或抬手。实体点击与压力信号重叠时只触发一次。测旧会话点击、界面未就绪、重载、失焦和退格停删。覆盖 LT+B 和指针退格的 400 毫秒延迟、60 毫秒间隔和过期取消。检查按住 LT 连续大写、单次 Shift 和独立切换键的松键顺序。
 - [输入后端](../core-rs/crates/desk-core/tests/vhf_tests.rs)故障时，按住的鼠标键和键盘键都要释放，再换到另一个后端。驱动的报告格式见[驱动说明](../native/DeskMouse.VhfHid/README.md)。
 - [Steam 共存](../core-rs/crates/desk-core/tests/coexistence_runtime_tests.rs)要分别测试退出游戏和完全退出 Steam，对应的恢复等待时间为 400 毫秒和 6 秒。[模板测试](../core-rs/crates/desk-steamsync/tests/steamsync_integration.rs)应保留 KV1 重复键顺序，检查清空布局、Deck 的 View 例外和序列号布局缺失。
 - [命令行测试](../core-rs/crates/desk-daemon/tests/daemon_cli_tests.rs)要验证 JSON、退出码、配置隔离和控制指令。窗口焦点、输入法和硬件手感还需要[真机检查](computer-use-handoff.md)。

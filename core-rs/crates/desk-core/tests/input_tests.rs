@@ -40,6 +40,7 @@ struct RecordingInjector {
     system_actions: Vec<SystemActionType>,
     pressed_mouse_buttons: BTreeSet<MouseButtonKind>,
     pressed_keys: BTreeSet<VirtualKeyCode>,
+    foreground: Option<i64>,
     release_all_count: usize,
 }
 
@@ -90,6 +91,8 @@ impl IInputInjector for RecordingInjector {
         self.pressed_keys.clear();
         self.pressed_mouse_buttons.clear();
     }
+
+    fn foreground_id(&self) -> Option<i64> { self.foreground }
 
     fn is_foreground_elevated(&self) -> bool {
         false
@@ -267,20 +270,51 @@ mod keyboard {
     }
 
     #[test]
-    fn left_trigger_cannot_replay_held_pressure() {
+    fn lt_shifts_both_pads_and_pointer_until_release_without_replaying_pressure() {
         let (mut m, _, mut inj, mut s) = start();
+        m.keyboard.set_dual_pad(true);
         s.left_trigger = 1.0;
         s.left_touchpad.pressure = 0.8;
+        s.right_touchpad = pad(0.96, 0.3);
         m.process(&s, &mut inj);
-        assert!(m.keyboard.event().unwrap().view.blocked);
+        let frame = m.keyboard.event().unwrap();
+        assert!(frame.view.shift && !frame.view.blocked);
+        assert_eq!(frame.keys.unwrap()[0].label, "!");
+        s.left_trigger = 0.5;
+        m.process(&s, &mut inj);
+        m.keyboard_command(1, frame.view.revision, Action::Key(20), &mut inj);
         s.left_trigger = 0.0;
         m.process(&s, &mut inj);
-        assert!(inj.key_events.is_empty());
-        s.left_touchpad = TouchpadState::UP;
+        let next = m.keyboard.event().unwrap();
+        assert!(!next.view.shift);
+        m.keyboard_command(1, next.view.revision, Action::Key(23), &mut inj);
+        assert_eq!(inj.key_events, [
+            (K::LeftShift, true), (K::F, true), (K::F, false), (K::LeftShift, false),
+            (K::LeftShift, true), (K::P, true), (K::P, false), (K::LeftShift, false),
+            (K::LeftShift, true), (K::A, true), (K::A, false), (K::LeftShift, false),
+            (K::F, true), (K::F, false),
+        ]);
+        assert!(inj.pressed_keys.is_empty());
+    }
+
+    #[test]
+    fn lt_does_not_type_through_window_switch_or_lose_opening_ack() {
+        let (mut m, _, mut inj, mut s) = start();
+        m.toggle_keyboard();
+        m.toggle_keyboard();
+        let open = m.keyboard.event().unwrap().view;
+        s.left_trigger = 1.0;
         m.process(&s, &mut inj);
-        s.left_touchpad = pad(0.56, 0.5);
+        m.keyboard_command(open.session, open.revision, Action::Ready, &mut inj);
+        let frame = m.keyboard.event().unwrap().view;
+        m.keyboard_command(frame.session, frame.revision, Action::Key(20), &mut inj);
+        assert_eq!(inj.key_events.len(), 4);
+        s.buttons = B::NORTH;
+        s.left_touchpad.pressure = 1.0;
         m.process(&s, &mut inj);
-        assert_eq!(inj.key_events, [(K::F,true),(K::F,false)]);
+        assert!(m.keyboard.event().unwrap().view.blocked);
+        m.keyboard_command(frame.session, frame.revision, Action::Key(20), &mut inj);
+        assert_eq!(&inj.key_events[4..], [(K::LeftAlt, true), (K::Tab, true)]);
     }
 
     #[test]
@@ -302,34 +336,45 @@ mod keyboard {
     }
 
     #[test]
-    fn language_switch_keys_emit_real_standalone_shift_and_ctrl_taps() {
-        let (mut m, _, mut inj, _) = start();
-        // 索引 40 = 「⇧切」，发送真实独立 LeftShift 按下/抬起，不进入粘滞大写层
-        m.keyboard_command(1, 1, Action::Key(40), &mut inj);
+    fn language_switch_holds_a_standalone_modifier_and_releases_before_other_input() {
+        let (mut m, clock, mut inj, s) = start();
+        for rev in [1, 2] {
+            for (id, key) in [(40, K::LeftShift), (41, K::LeftControl)] {
+                inj.clear_log();
+                m.keyboard_command(1, rev, Action::Key(id), &mut inj);
+                clock.advance_ms(79);
+                m.process(&s, &mut inj);
+                assert_eq!(inj.key_events, [(key, true)]);
+                clock.advance_ms(1);
+                m.process(&s, &mut inj);
+                assert_eq!(inj.key_events, [(key, true), (key, false)]);
+                assert!(!m.keyboard.event().is_some_and(|e| e.view.shift));
+            }
+            m.keyboard_command(1, rev, Action::Key(39), &mut inj);
+            let keys = m.keyboard.event().unwrap().keys.unwrap();
+            assert_eq!((&*keys[40].label, &*keys[41].label), ("⇧切", "Ctrl切"));
+        }
+        inj.clear_log();
+        m.keyboard_command(1, 3, Action::Key(40), &mut inj);
+        m.keyboard_command(1, 3, Action::Key(23), &mut inj);
+        assert_eq!(inj.key_events, [(K::LeftShift,true), (K::LeftShift,false), (K::F,true), (K::F,false)]);
+        m.keyboard_command(1, 3, Action::Key(41), &mut inj);
+        m.keyboard_command(1, 3, Action::Dismiss, &mut inj);
+        assert!(inj.pressed_keys.is_empty());
+    }
+
+    #[test]
+    fn physical_click_following_light_pressure_does_not_shorten_the_language_tap() {
+        let (mut m, clock, mut inj, mut s) = start();
+        s.left_touchpad = pad(0.27, 0.9);
+        m.process(&s, &mut inj);
+        clock.advance_ms(8);
+        s.buttons = B::LEFT_TRACKPAD_CLICK;
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events, [(K::LeftShift, true)]);
+        clock.advance_ms(72);
+        m.process(&s, &mut inj);
         assert_eq!(inj.key_events, [(K::LeftShift, true), (K::LeftShift, false)]);
-        assert!(!m.keyboard.event().is_some_and(|e| e.view.shift));
-
-        // 索引 41 = 「Ctrl切」，发送真实独立 LeftControl 按下/抬起（适配 Rime 等单键 Ctrl 切中英）
-        inj.clear_log();
-        m.keyboard_command(1, 1, Action::Key(41), &mut inj);
-        assert_eq!(inj.key_events, [(K::LeftControl, true), (K::LeftControl, false)]);
-
-        // 切换到符号层后，两个语言切换键仍然可用且不附带额外修饰键
-        m.keyboard_command(1, 1, Action::Key(39), &mut inj);
-        let sym_keys = m.keyboard.event().unwrap().keys.unwrap();
-        assert_eq!((&*sym_keys[40].label, &*sym_keys[41].label), ("⇧切", "Ctrl切"));
-        inj.clear_log();
-        m.keyboard_command(1, 2, Action::Key(40), &mut inj);
-        m.keyboard_command(1, 2, Action::Key(41), &mut inj);
-        assert_eq!(
-            inj.key_events,
-            [
-                (K::LeftShift, true),
-                (K::LeftShift, false),
-                (K::LeftControl, true),
-                (K::LeftControl, false),
-            ]
-        );
     }
 
     #[test]
@@ -543,7 +588,7 @@ mod keyboard {
         assert!(!m.keyboard.is_repeating());
         assert_eq!(inj.key_events.len(), 6);
 
-        // 按住 LT 阻塞时立刻停止连删
+        // LT 改变键帽布局，取消原来的指针按压
         m.keyboard_command(1, 1, Action::KeyDown(29), &mut inj);
         assert!(m.keyboard.is_repeating());
         s.left_trigger = 1.0;
@@ -555,7 +600,7 @@ mod keyboard {
         assert_eq!(inj.key_events.len(), 8);
 
         // 断连时立刻关闭并停止连删
-        m.keyboard_command(1, 1, Action::KeyDown(29), &mut inj);
+        m.keyboard_command(1, 3, Action::KeyDown(29), &mut inj);
         assert!(m.keyboard.is_repeating());
         m.process(&ControllerState::disconnected(), &mut inj);
         assert!(!m.keyboard.is_repeating());
@@ -1290,6 +1335,34 @@ fn disconnect_releases_held_inputs_once_and_resets_touchpads() {
 // ------------------------------------------------------------------
 
 #[test]
+fn two_voice_hotkey_taps_release_the_modifier_before_paste() {
+    use ControllerButton as B;
+    use VirtualKeyCode as K;
+    let mut cfg = DefaultConfig::create();
+    cfg.bindings.insert("West".into(), ActionBinding::Key(K::RightAlt));
+    cfg.bindings.insert("L4".into(), ActionBinding::parse("KeyCombo: LeftWindows+V").unwrap());
+    let mut m = InputMapper::new(cfg);
+    let mut inj = RecordingInjector::default();
+    let mut s = ControllerState { connected: true, ..Default::default() };
+    for _ in 0..2 {
+        s.buttons = B::WEST;
+        m.process(&s, &mut inj);
+        m.process(&s, &mut inj);
+        s.buttons = B::NONE;
+        m.process(&s, &mut inj);
+        assert!(m.pressed_keys().is_empty() && inj.pressed_keys.is_empty());
+    }
+    s.buttons = B::L4;
+    m.process(&s, &mut inj);
+    s.buttons = B::NONE;
+    m.process(&s, &mut inj);
+    assert_eq!(inj.key_events, [
+        (K::RightAlt, true), (K::RightAlt, false), (K::RightAlt, true), (K::RightAlt, false),
+        (K::LeftWindows, true), (K::V, true), (K::V, false), (K::LeftWindows, false),
+    ]);
+}
+
+#[test]
 fn lt_layer_hysteresis_enter_0_65_and_exit_0_45_stability() {
     let mut mapper = InputMapper::new(DefaultConfig::create());
     let mut inj = RecordingInjector::default();
@@ -1319,6 +1392,44 @@ fn lt_layer_default_east_backspace_and_south_space() {
     mapper.process(&analog(0.7, 0.0, 0.0, 0.0, ControllerButton::SOUTH), &mut inj);
     assert!(inj.pressed_keys.contains(&VirtualKeyCode::Space));
     assert!(!inj.pressed_keys.contains(&VirtualKeyCode::Backspace));
+}
+
+#[test]
+fn lt_backspace_repeats_only_while_held_in_the_original_foreground() {
+    use ControllerButton as B;
+    use VirtualKeyCode::Backspace;
+    for stop in ["button", "trigger", "focus", "disconnect", "stall", "radial", "reload"] {
+        let clock = Arc::new(ManualClock::at_2026_epoch());
+        let mut cfg = DefaultConfig::create();
+        cfg.right_trigger_hold.enabled = true;
+        let mut m = InputMapper::with_dependencies(cfg.clone(), Arc::new(RecordingHaptic::default()),
+            clock.clone(), Arc::new(NullRadialMenuHost));
+        let mut inj = RecordingInjector { foreground: Some(1), ..Default::default() };
+        let mut s = analog(1.0, 0.0, 0.0, 0.0, B::NONE);
+        m.process(&s, &mut inj);
+        s.buttons = B::EAST;
+        for (ms, count) in [(0, 1), (399, 1), (1, 2), (59, 2), (1, 3)] {
+            clock.advance_ms(ms);
+            m.process(&s, &mut inj);
+            assert_eq!(inj.key_events, [(Backspace, true), (Backspace, false)].repeat(count));
+        }
+        match stop {
+            "button" => s.buttons = B::NONE,
+            "trigger" => s.left_trigger = 0.0,
+            "focus" => inj.foreground = Some(2),
+            "disconnect" => s.connected = false,
+            "stall" => clock.advance_ms(500),
+            "radial" => s.right_trigger = 1.0,
+            _ => m.apply_config(cfg, &mut inj),
+        }
+        clock.advance_ms(60);
+        m.process(&s, &mut inj);
+        clock.advance_ms(400);
+        inj.foreground = Some(1);
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events.len(), 6, "{stop}");
+        assert!(inj.pressed_keys.is_empty());
+    }
 }
 
 #[test]

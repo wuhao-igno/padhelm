@@ -363,6 +363,11 @@ impl IInputInjector for Win32InputInjector {
         }
     }
 
+    #[cfg(windows)]
+    fn foreground_id(&self) -> Option<i64> {
+        Some(unsafe { crate::win32_ffi::GetForegroundWindow() as i64 })
+    }
+
     fn is_foreground_elevated(&self) -> bool {
         is_foreground_window_elevated()
     }

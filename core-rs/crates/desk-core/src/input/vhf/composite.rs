@@ -543,6 +543,10 @@ impl<V: VhfHidTransport, F: IInputInjector> IInputInjector for CompositeInputInj
         }
     }
 
+    fn foreground_id(&self) -> Option<i64> {
+        self.fallback_injector.foreground_id()
+    }
+
     fn is_foreground_elevated(&self) -> bool {
         self.fallback_injector.is_foreground_elevated()
     }

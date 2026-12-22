@@ -1,6 +1,6 @@
 # <img src="docs/padhelm.svg" width="48" alt=""> Padhelm
 
-用 Steam Controller 操作电脑。右手移动鼠标，左手滚动网页，按 View 就能在 Windows 上打字。
+用 Steam Controller 操作电脑。右手移动鼠标，左手滚动网页，在 Windows 和 macOS 上按 View 打开软键盘，按住 LT 可以连续输入大写字母，按住 LT+B 可以连删。
 
 ## 让 Agent 帮你安装
 

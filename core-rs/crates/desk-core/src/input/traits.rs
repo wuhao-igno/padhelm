@@ -101,6 +101,11 @@ pub trait IInputInjector {
     /// 无条件释放本注入器发出的所有按键（防粘键兜底）。
     fn release_all(&mut self);
 
+    /// 连删目标标识。无法跟踪前台的平台保留系统原生按住行为，临时失焦返回 0。
+    fn foreground_id(&self) -> Option<i64> {
+        None
+    }
+
     /// 前台窗口进程的完整性级别是否高于当前进程。
     fn is_foreground_elevated(&self) -> bool;
 
