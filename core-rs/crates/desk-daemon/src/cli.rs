@@ -2650,6 +2650,7 @@ fn build_schema_json() -> Value {
                 r#"{"cmd":"keyboardEnable"}"#,
                 r#"{"cmd":"keyboard","session":1,"revision":1,"action":"ready"}"#,
                 r#"{"cmd":"keyboard","session":1,"revision":1,"action":{"key":10},"foreground":1234}"#,
+                r#"{"cmd":"keyboard","session":1,"revision":1,"action":"toggleDock"}"#,
                 r#"{"cmd":"keyboard","session":1,"revision":1,"action":"dismiss"}"#,
                 r#"{"cmd":"keyboard","session":1,"revision":1,"action":"fallback"}"#,
                 r#"{"cmd":"shutdown"}"#

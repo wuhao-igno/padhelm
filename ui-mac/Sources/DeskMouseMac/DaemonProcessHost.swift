@@ -143,6 +143,10 @@ final class DaemonProcessHost {
         sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"dismiss\",\"foreground\":0}")
     }
 
+    func sendKeyboardToggleDock(session: UInt64, revision: UInt32) {
+        sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"toggleDock\",\"foreground\":0}")
+    }
+
     func sendKeyboardFallback(session: UInt64, revision: UInt32) {
         sendRawCommand("{\"cmd\":\"keyboard\",\"session\":\(session),\"revision\":\(revision),\"action\":\"fallback\",\"foreground\":0}")
     }

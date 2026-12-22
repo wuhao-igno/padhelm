@@ -39,7 +39,6 @@ internal sealed class KeyboardOverlay : Forms.Form
     private KeyboardFrame? _state;
     private KeyboardCap[] _caps = [];
     private Rectangle _work;
-    private bool _top;
     private bool _light;
     private int _hover = -1;
     private readonly KeyboardPress _press = new();
@@ -94,6 +93,7 @@ internal sealed class KeyboardOverlay : Forms.Form
     public void Display(KeyboardFrame state)
     {
         bool opening = !Visible || _state?.Session != state.Session;
+        bool moved = _state?.DockBottom != state.DockBottom;
         if (opening || state.Revision != _state?.Revision)
         {
             _caps = state.Keys ?? throw new InvalidOperationException("未收到键帽布局");
@@ -105,7 +105,14 @@ internal sealed class KeyboardOverlay : Forms.Form
         {
             RefreshTheme();
             _work = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
-            LocateBoard();
+        }
+        if (opening || moved)
+        {
+            LocateBoard(state.DockBottom);
+            _hover = -1;
+        }
+        if (opening)
+        {
             Show();
             _hover = Hit(PointToClient(Forms.Cursor.Position));
             Refresh();
@@ -114,13 +121,13 @@ internal sealed class KeyboardOverlay : Forms.Form
         else Invalidate();
     }
 
-    private void LocateBoard()
+    private void LocateBoard(bool dockBottom)
     {
         int w = Math.Min((int)(_work.Width * .94), Math.Min(
             Math.Max(760, (int)(_work.Width * .55)), (int)(_work.Height * 1.32)));
         int h = (int)(w * .407);
         Bounds = new Rectangle(_work.X + (_work.Width - w) / 2,
-            _top ? _work.Top + 8 : _work.Bottom - h - 8, w, h);
+            dockBottom ? _work.Bottom - h - 8 : _work.Top + 8, w, h);
         using var path = Rounded(ClientRectangle, w * .022f);
         var old = Region;
         Region = new Region(path);
@@ -209,7 +216,7 @@ internal sealed class KeyboardOverlay : Forms.Form
                 Capture = false;
                 Invalidate();
                 if (_state == null || id < 0 || id != Hit(PointToClient(Forms.Cursor.Position))) return;
-                if (id == MoveKey) { _top = !_top; LocateBoard(); }
+                if (id == MoveKey) _send(_state, "toggleDock", 0);
                 else if (id == CloseKey) _send(_state, "dismiss", 0);
                 else if (id == SystemKey) _send(_state, "fallback", 0);
                 else if (_press.Target != 0 && _press.Target == GetForegroundWindow() && !_state.Blocked)
@@ -254,14 +261,14 @@ internal sealed class KeyboardOverlay : Forms.Form
 
     protected override void OnPaint(Forms.PaintEventArgs e)
     {
-        if (_state is { } state) Draw(e.Graphics, Width, state, _caps, _hover, _press.Held, _top, _light);
+        if (_state is { } state) Draw(e.Graphics, Width, state, _caps, _hover, _press.Held, _light);
     }
 
     private static Color Background(bool light) =>
         light ? Color.FromArgb(224, 232, 241) : Color.FromArgb(24, 32, 44);
 
     internal static void Draw(Graphics g, int width, KeyboardFrame state, KeyboardCap[] caps,
-        int hover, int held, bool top, bool light)
+        int hover, int held, bool light)
     {
         g.Clear(Background(light));
         var scale = width / 1000f;
@@ -315,7 +322,7 @@ internal sealed class KeyboardOverlay : Forms.Form
             g.DrawString("左板选键 · 轻按输入", fn, selected, 20 * scale, 13 * scale);
             g.DrawString("右板移鼠 · 轻按或 RB 点击 · 长按退格连删", small, ink, 240 * scale, 17 * scale);
         }
-        string[] tools = [top ? "移到底部" : "移到顶部", "系统键盘", "收起"];
+        string[] tools = [state.DockBottom ? "移到顶部" : "移到底部", "系统键盘", "收起"];
         for (int i = 0; i < tools.Length; i++)
             Tile(MoveKey + i, new RectangleF((667 + i * 105) * scale, 9 * scale, 99 * scale, 36 * scale), tools[i], small, true);
         for (int i = 0; i < caps.Length; i++)

@@ -1,6 +1,6 @@
 # <img src="docs/padhelm.svg" width="48" alt=""> Padhelm
 
-用 Steam Controller 操作电脑。右手移动鼠标，左手滚动网页，在 Windows 和 macOS 上按 View 打开软键盘，按住 LT 可以连续输入大写字母，按住 LT+B 可以连删。
+用 Steam Controller 操作电脑。右手移动鼠标，左手滚动网页，按住 LT+B 可以连删。在 Windows 和 macOS 上按 View 打开软键盘，按住 LT 可以连续输入大写字母。键盘默认贴顶，空格两侧的「贴顶」「贴底」可以调整位置。
 
 ## 让 Agent 帮你安装
 

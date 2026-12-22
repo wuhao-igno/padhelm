@@ -354,7 +354,7 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
                                             );
                                         }
                                     }
-                                    KeyboardAction::Ready | KeyboardAction::Dismiss => {
+                                    KeyboardAction::Ready | KeyboardAction::Dismiss | KeyboardAction::ToggleDock => {
                                         if matches!(action, KeyboardAction::Dismiss) {
                                             keyboard_repeat_foreground = None;
                                         }

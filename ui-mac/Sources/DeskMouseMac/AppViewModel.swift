@@ -360,6 +360,9 @@ final class AppViewModel: ObservableObject {
                 onDismiss: { [weak self] st in
                     self?.host.sendKeyboardDismiss(session: st.session, revision: st.revision)
                 },
+                onToggleDock: { [weak self] st in
+                    self?.host.sendKeyboardToggleDock(session: st.session, revision: st.revision)
+                },
                 onKey: { [weak self] st, id, fg in
                     self?.host.sendKeyboardKey(session: st.session, revision: st.revision, keyId: id, foreground: fg)
                 },

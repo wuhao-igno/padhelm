@@ -846,6 +846,12 @@ fn config_file_watcher_debounces_changes_before_triggering_reload() {
 #[test]
 fn control_protocol_parses_keyboard_toggle_keydown_and_cancel_press() {
     use desk_core::input::keyboard::KeyboardAction;
+    assert!(matches!(
+        parse_control_command_line(
+            r#"{"cmd":"keyboard","session":2,"revision":3,"action":"toggleDock"}"#
+        ).unwrap(),
+        ControlCommand::Keyboard { action: KeyboardAction::ToggleDock, .. }
+    ));
 
     assert_eq!(
         parse_control_command_line(r#"{"cmd":"keyboardToggle"}"#).unwrap(),

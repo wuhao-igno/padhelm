@@ -241,7 +241,7 @@ internal static class Program
             """;
         var frame = JsonSerializer.Deserialize<DeskMouse.App.DaemonBridge.KeyboardFrame>(sample,
             DeskMouse.App.DaemonBridge.DaemonJson.Options)!;
-        Assert(frame is { Session: 3, Selected: 0, Keys.Length: 2 }, "键盘协议解码");
+        Assert(frame is { Session: 3, Selected: 0, Keys.Length: 2, DockBottom: false }, "键盘协议解码");
         using var bitmap = new System.Drawing.Bitmap(1000, 407);
         using var g = System.Drawing.Graphics.FromImage(bitmap);
         var first = DeskMouse.App.KeyboardOverlay.KeyBox(frame.Keys![0], 1000);
@@ -251,7 +251,7 @@ internal static class Program
         foreach (bool light in new[] { true, false })
         {
             void Draw(bool pressed, int hover) => DeskMouse.App.KeyboardOverlay.Draw(g, 1000,
-                frame with { Pressed = pressed }, frame.Keys!, hover, -1, false, light);
+                frame with { Pressed = pressed }, frame.Keys!, hover, -1, light);
             Draw(false, -1);
             var green = bitmap.GetPixel((int)first.X + 20, (int)first.Y + 35);
             var edge = bitmap.GetPixel((int)second.X, (int)second.Y + 30);

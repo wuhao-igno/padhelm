@@ -8,6 +8,7 @@ pub enum KeyboardAction {
     Ready,
     Dismiss,
     Fallback,
+    ToggleDock,
     Key(usize),
     KeyDown(usize),
     CancelPress,
@@ -57,21 +58,21 @@ const ROWS: [&str; 5] = [
     "QWERTYUIOP",
     "ASDFGHJKL⌫",
     "⇧ZXCVBNM↵",
-    "符英控,空.-+←→",
+    "符英控,顶空底.-+←→",
 ];
 const SYMBOLS: [&str; 5] = [
     "!@#$%^&*()",
     "~_+-=[]{}|",
     "<>:;\"/?'@⌫",
     "⇧`\\()&*%↵",
-    "字英控,空.-+←→",
+    "字英控,顶空底.-+←→",
 ];
 const WIDTHS: [&[u8]; 5] = [
     &[10; 10],
     &[10; 10],
     &[9, 9, 9, 9, 9, 9, 9, 9, 9, 19],
     &[14, 10, 10, 10, 10, 10, 10, 10, 16],
-    &[10, 10, 10, 8, 22, 8, 8, 8, 8, 8],
+    &[8, 8, 10, 7, 8, 18, 8, 7, 6, 6, 7, 7],
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,6 +97,8 @@ pub struct KeyboardView {
     pub pressed: bool,
     pub right_pressed: bool,
     pub dual_pad: bool,
+    /// 默认贴顶。收起再打开时沿用本次运行期间的选择。
+    pub dock_bottom: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -169,6 +172,7 @@ impl Keyboard {
             session: self.view.session.wrapping_add(1),
             visible: true,
             dual_pad,
+            dock_bottom: self.view.dock_bottom,
             ..Default::default()
         };
         self.latched = false;
@@ -302,14 +306,29 @@ impl Keyboard {
         }
     }
 
+    pub(super) fn set_dock_bottom(&mut self, bottom: bool) {
+        if !self.view.visible || self.awaiting_since.is_some() || self.view.blocked {
+            return;
+        }
+        if self.view.dock_bottom != bottom {
+            self.view.dock_bottom = bottom;
+            // 面板移动后旧位置的点击与退格连发都失效。
+            self.rebuild();
+        }
+    }
+
     fn rebuild(&mut self) {
         self.view.shift = self.trigger_shift || self.one_shot_shift;
         self.keys.clear();
+        // 两个停靠键在空格两侧绘制，编号追加到末尾，原有键号保持不变。
+        let mut dock_keys = Vec::with_capacity(2);
         let rows = if self.view.symbols { SYMBOLS } else { ROWS };
         for (row, line) in rows.iter().enumerate() {
             let mut x = 0;
             for (ch, &width) in line.chars().zip(WIDTHS[row]) {
                 let label = match ch {
+                    '顶' => "贴顶".into(),
+                    '底' => "贴底".into(),
                     '空' => "空格".into(),
                     '符' => "#+=".into(),
                     '字' => "ABC".into(),
@@ -321,7 +340,12 @@ impl Keyboard {
                     c if self.view.shift => shifted(c).to_string(),
                     c => c.to_string(),
                 };
-                self.keys.push(KeyCap {
+                let keys = if matches!(ch, '顶' | '底') {
+                    &mut dock_keys
+                } else {
+                    &mut self.keys
+                };
+                keys.push(KeyCap {
                     row: row as u8,
                     x,
                     width,
@@ -331,6 +355,7 @@ impl Keyboard {
             }
             debug_assert_eq!(x, 100);
         }
+        self.keys.extend(dock_keys);
         self.view.revision += 1;
         self.repeat.cancel();
     }
@@ -384,6 +409,10 @@ impl Keyboard {
             // 语言切换独立短按，由映射器定时松开，不走大写层。
             "⇧切" => (Vk::LeftShift, false),
             "Ctrl切" => (Vk::LeftControl, false),
+            "贴顶" | "贴底" => {
+                self.set_dock_bottom(cap.label == "贴底");
+                return None;
+            }
             "空格" => (Vk::Space, false),
             "回车" => (Vk::Return, false),
             "退格" => (Vk::Backspace, false),
@@ -422,7 +451,11 @@ fn hit(
         }
     }
     keys.iter()
-        .position(|k| k.row == (y as u8).min(4) && x <= (k.x + k.width) as f64)
+        .position(|k| {
+            k.row == (y as u8).min(4)
+                && (k.x == 0 || x > f64::from(k.x))
+                && x <= f64::from(k.x + k.width)
+        })
 }
 
 const PLAIN: &str = "1234567890`-=[]\\;',./";

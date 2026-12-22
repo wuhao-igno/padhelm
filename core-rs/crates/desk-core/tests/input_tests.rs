@@ -175,28 +175,94 @@ mod keyboard {
     use VirtualKeyCode as K;
 
     fn start() -> (InputMapper, Arc<ManualClock>, RecordingInjector, ControllerState) {
+        start_with_mode(false)
+    }
+
+    fn start_with_mode(dual_pad: bool) -> (InputMapper, Arc<ManualClock>, RecordingInjector, ControllerState) {
         let clock = Arc::new(ManualClock::at_2026_epoch());
         let mut config = DefaultConfig::create();
         config.right_trigger_hold.enabled = true;
+        config.keyboard_dual_pad = dual_pad;
         let mut m = InputMapper::with_dependencies(config,
             Arc::new(RecordingHaptic::default()), clock.clone(), Arc::new(NullRadialMenuHost));
         m.keyboard.enable();
         let mut inj = RecordingInjector::default();
         let mut s = connected(B::VIEW, pad(0.56,0.5), pad(0.26,0.5));
         s.left_touchpad.pressure = 0.0;
+        if dual_pad { s.right_touchpad = TouchpadState::UP; }
         m.process(&s, &mut inj);
         let frame = m.keyboard.event().unwrap();
-        assert_eq!(frame.keys.unwrap().len(), 49);
+        assert_eq!(frame.keys.unwrap().len(), 51);
         assert!(frame.view.visible);
         assert_eq!(frame.view.selected, Some(23));
         assert_eq!(frame.view.right_selected, None);
-        assert!(!frame.view.dual_pad);
+        assert_eq!(frame.view.dual_pad, dual_pad);
+        assert!(!frame.view.dock_bottom);
         assert!(inj.system_actions.is_empty());
         m.keyboard_command(1, 1, Action::Ready, &mut inj);
         m.process(&s, &mut inj);
         s.buttons = B::NONE;
         m.process(&s, &mut inj);
         (m, clock, inj, s)
+    }
+
+    #[test]
+    fn dock_keys_are_reachable_by_both_pads_and_do_not_type_or_move_the_pointer() {
+        let (mut m, _, mut inj, mut s) = start_with_mode(true);
+        s.right_touchpad = pad(0.33, 0.9);
+        m.process(&s, &mut inj);
+        let bottom = m.keyboard.event().unwrap();
+        assert!(bottom.view.dock_bottom);
+        let keys = bottom.keys.unwrap();
+        assert_eq!(keys[bottom.view.right_selected.unwrap()].label, "贴底");
+        assert_eq!(keys[43].label, "空格");
+        assert_eq!(keys[45].label, "-");
+        assert_eq!(keys[46].label, "+");
+        for x in 0..100 {
+            assert_eq!(keys.iter().filter(|k| k.row == 4 && k.x <= x && x < k.x + k.width).count(), 1);
+        }
+        m.process(&s, &mut inj);
+        assert!(m.keyboard.event().is_none());
+        s.right_touchpad = TouchpadState::UP;
+        s.left_touchpad = pad(0.65, 0.9);
+        m.process(&s, &mut inj);
+        let top = m.keyboard.event().unwrap();
+        assert!(!top.view.dock_bottom);
+        assert_eq!(keys[top.view.selected.unwrap()].label, "贴顶");
+        assert!(inj.moves.is_empty() && inj.mouse_events.is_empty() && inj.key_events.is_empty());
+    }
+
+    #[test]
+    fn docking_preserves_layout_and_choice_but_invalidates_stale_clicks() {
+        let (mut m, _, mut inj, _) = start();
+        m.keyboard_command(1, 1, Action::Key(39), &mut inj);
+        m.keyboard_command(1, 2, Action::Key(30), &mut inj);
+        let layout = m.keyboard.event().unwrap();
+        assert!(!layout.view.dock_bottom);
+        let keys = layout.keys.unwrap();
+        let bottom = keys.iter().position(|k| k.label == "贴底").unwrap();
+        let top = keys.iter().position(|k| k.label == "贴顶").unwrap();
+        m.keyboard_command(1, 3, Action::KeyDown(29), &mut inj);
+        assert!(m.keyboard.is_repeating());
+        inj.clear_log();
+        m.keyboard_command(1, 3, Action::Key(bottom), &mut inj);
+        assert!(!m.keyboard.is_repeating());
+        let moved = m.keyboard.event().unwrap().view;
+        assert!(moved.dock_bottom && moved.shift && moved.symbols);
+        m.keyboard_command(1, 3, Action::Key(top), &mut inj);
+        m.keyboard_command(1, 3, Action::Key(23), &mut inj);
+        m.keyboard_command(1, moved.revision, Action::Key(bottom), &mut inj);
+        assert!(m.keyboard.event().is_none());
+        m.toggle_keyboard();
+        m.toggle_keyboard();
+        let reopened = m.keyboard.event().unwrap().view;
+        assert!(reopened.dock_bottom);
+        m.keyboard_command(1, moved.revision, Action::ToggleDock, &mut inj);
+        assert!(m.keyboard.event().is_none());
+        m.keyboard_command(reopened.session, reopened.revision, Action::Ready, &mut inj);
+        m.keyboard_command(reopened.session, reopened.revision, Action::ToggleDock, &mut inj);
+        assert!(!m.keyboard.event().unwrap().view.dock_bottom);
+        assert!(inj.key_events.is_empty() && inj.system_actions.is_empty());
     }
 
     #[test]
@@ -271,8 +337,7 @@ mod keyboard {
 
     #[test]
     fn lt_shifts_both_pads_and_pointer_until_release_without_replaying_pressure() {
-        let (mut m, _, mut inj, mut s) = start();
-        m.keyboard.set_dual_pad(true);
+        let (mut m, _, mut inj, mut s) = start_with_mode(true);
         s.left_trigger = 1.0;
         s.left_touchpad.pressure = 0.8;
         s.right_touchpad = pad(0.96, 0.3);
@@ -613,11 +678,11 @@ mod keyboard {
         // 已打开时切换应关闭
         m.toggle_keyboard();
         assert!(!m.keyboard.event().unwrap().view.visible);
-        // 再次切换应重新打开并下发 49 个键帽
+        // 再次切换应重新打开并下发 51 个键帽
         m.toggle_keyboard();
         let frame = m.keyboard.event().unwrap();
         assert!(frame.view.visible);
-        assert_eq!(frame.keys.unwrap().len(), 49);
+        assert_eq!(frame.keys.unwrap().len(), 51);
         m.keyboard.ready(frame.view.session);
         m.process(&s, &mut inj);
         assert!(m.has_active_state());

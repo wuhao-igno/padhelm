@@ -8,7 +8,7 @@ public sealed record KeyboardCap(int Row, int X, int Width, string Label);
 /// <summary>键盘浮层只接收选键状态；键帽表仅在打开或切换布局时发送。</summary>
 public sealed record KeyboardFrame(ulong Session, uint Revision, bool Visible,
     int? Selected, bool Shift, bool Symbols, bool Blocked, bool Pressed, KeyboardCap[]? Keys,
-    int? RightSelected = null, bool RightPressed = false, bool DualPad = false);
+    int? RightSelected = null, bool RightPressed = false, bool DualPad = false, bool DockBottom = false);
 
 /// <summary>守护进程运行时状态枚举（与 Rust `RuntimeState` 对齐）。</summary>
 public enum DaemonRuntimeState

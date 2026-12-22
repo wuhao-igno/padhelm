@@ -62,7 +62,6 @@ final class KeyboardOverlayState: ObservableObject {
     @Published var caps: [KeyboardCapDTO] = []
     @Published var hoverId: Int = -1
     @Published var heldId: Int = -1
-    @Published var dockTop: Bool = false
     @Published var panelWidth: CGFloat = 820
     @Published var panelHeight: CGFloat = 334
 }
@@ -76,6 +75,7 @@ final class KeyboardOverlay {
     struct Callbacks {
         let onReady: (KeyboardFrameDTO) -> Void
         let onDismiss: (KeyboardFrameDTO) -> Void
+        let onToggleDock: (KeyboardFrameDTO) -> Void
         let onKey: (KeyboardFrameDTO, Int, Int64) -> Void
         let onKeyDown: (KeyboardFrameDTO, Int, Int64) -> Void
         let onCancelPress: (KeyboardFrameDTO) -> Void
@@ -144,7 +144,8 @@ final class KeyboardOverlay {
         }
 
         let opening = !panel.isVisible || state.frame?.session != next.session
-        if opening || state.frame?.revision != next.revision {
+        let moved = state.frame?.dockBottom != next.dockBottom
+        if opening || moved || state.frame?.revision != next.revision {
             if let keys = next.keys {
                 state.caps = keys
             }
@@ -156,9 +157,12 @@ final class KeyboardOverlay {
 
         state.frame = next
 
+        if opening { locateScreenFromPointer() }
+        if opening || moved {
+            state.hoverId = -1
+            applyPanelFrame(dockTop: next.dockBottom != true)
+        }
         if opening {
-            locateScreenFromPointer()
-            applyPanelFrame()
             panel.orderFrontRegardless()
             callbacks.onReady(next)
         }
@@ -177,9 +181,9 @@ final class KeyboardOverlay {
         }
     }
 
-    private func applyPanelFrame() {
+    private func applyPanelFrame(dockTop: Bool) {
         let size = KeyboardGeometry.panelSize(for: currentWorkArea)
-        let origin = KeyboardGeometry.panelOrigin(for: currentWorkArea, size: size, dockTop: state.dockTop)
+        let origin = KeyboardGeometry.panelOrigin(for: currentWorkArea, size: size, dockTop: dockTop)
         state.panelWidth = size.width
         state.panelHeight = size.height
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -267,8 +271,7 @@ final class KeyboardOverlay {
         guard held >= 0, held == hit else { return }
 
         if held == KeyboardGeometry.moveKeyId {
-            state.dockTop.toggle()
-            applyPanelFrame()
+            callbacks.onToggleDock(frame)
             return
         }
         if held == KeyboardGeometry.closeKeyId {
@@ -427,7 +430,7 @@ private struct KeyboardOverlayView: View {
         keyTile(
             id: KeyboardGeometry.moveKeyId,
             rect: moveRect,
-            label: state.dockTop ? "移到底部" : "移到顶部",
+            label: frame.dockBottom == true ? "移到顶部" : "移到底部",
             fontSize: 15.5 * scale,
             bold: false,
             special: true,

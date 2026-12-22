@@ -543,6 +543,9 @@ impl InputMapper {
                     injector.system_action(crate::config::SystemActionType::ToggleTouchKeyboard);
                 }
             }
+            KeyboardAction::ToggleDock => {
+                self.keyboard.set_dock_bottom(!self.keyboard.view.dock_bottom);
+            }
             KeyboardAction::Key(id) => {
                 self.keyboard.cancel_repeat();
                 self.type_key(id, injector);

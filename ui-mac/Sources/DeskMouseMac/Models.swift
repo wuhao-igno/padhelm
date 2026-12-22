@@ -73,6 +73,7 @@ struct KeyboardFrameDTO: Codable, Equatable {
     let pressed: Bool
     let rightPressed: Bool
     let dualPad: Bool
+    let dockBottom: Bool?
     let keys: [KeyboardCapDTO]?
 }
 

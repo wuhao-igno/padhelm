@@ -4,7 +4,7 @@ Windows 托盘版和 macOS 菜单栏版都支持[自制键盘](usage.md)。移�
 
 ## 先复用 Rust 中的键盘逻辑
 
-[键盘状态机](../core-rs/crates/desk-core/src/input/keyboard.rs)负责 49 个键帽的坐标、单次 Shift、按住 LT 输入大写、符号页和按压状态。界面收到键帽表后按坐标绘制，点击时回传键号。Swift 和 QML 都不需要再维护键位表。
+[键盘状态机](../core-rs/crates/desk-core/src/input/keyboard.rs)负责 51 个键帽的坐标、贴顶和贴底、单次 Shift、按住 LT 输入大写、符号页和按压状态。界面收到键帽表后按坐标绘制，点击时回传键号。「贴顶」「贴底」的键号追加在原有 49 个键之后，显示位置以坐标为准。标题栏的切换按钮与这两个键共享同一份停靠状态。
 
 [输入映射器](../core-rs/crates/desk-core/src/input/mapper.rs)在打开键盘后把左板映射到键盘左侧 56% 的区域。默认由右板和 RB 继续控制鼠标，双板模式下右板映射到键盘右侧 56% 的区域。收起键盘后，左板恢复滚动。按压判定复用 [TouchpadState::light_pressed](../core-rs/crates/desk-core/src/input/controller.rs)。右板的压力与实体按压目前只在 Windows 合并，其他设备要先实测压力曲线。
 

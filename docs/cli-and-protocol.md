@@ -142,7 +142,7 @@ $tmp = Join-Path $env:TEMP ("padhelm-" + [guid]::NewGuid().ToString('N')) 'confi
 | `yield` | `{"cmd":"yield","active":true}` | `Manual` 模式下显式切换礼让状态 |
 | `shutdown` | `{"cmd":"shutdown"}` | 释放按键后退出 |
 | `keyboardEnable` | `{"cmd":"keyboardEnable"}` | 界面声明支持浮动键盘（Windows 和 macOS） |
-| `keyboard` | `{"cmd":"keyboard","session":1,"revision":1,"action":"ready","foreground":0}` | 上报浮层就绪（`ready`）、收起（`dismiss`）、回退系统键盘（`fallback`）、键帽点击（`{"key":12}`）、退格按下（`{"keyDown":29}`）或取消按压（`cancelPress`） |
+| `keyboard` | `{"cmd":"keyboard","session":1,"revision":1,"action":"ready","foreground":0}` | 上报浮层就绪（`ready`）、收起（`dismiss`）、标题栏切换位置（`toggleDock`）、回退系统键盘（`fallback`）、键帽点击（`{"key":12}`）、退格按下（`{"keyDown":29}`）或取消按压（`cancelPress`） |
 
 ### 守护进程 → 控制端（`stdout`）
 
@@ -152,5 +152,5 @@ $tmp = Join-Path $env:TEMP ("padhelm-" + [guid]::NewGuid().ToString('N')) 'confi
 | `status` | `status`（完整 `RuntimeStatus`） | 状态变化时推送。约 500 毫秒的心跳另写入状态文件 |
 | `radial` | `action`（`open`/`update`/`commit`/`cancel`）, `sessionId`, `activeIndex`, `items` | 右扳机 8 扇区轮盘实时状态 |
 | `microphone` | `ok`, `message` | 后台切换麦克风的结果提示 |
-| `keyboard` | `state`（`session`, `revision`, `visible`, `selected`, `rightSelected`, `shift`, `symbols`, `blocked`, `pressed`, `rightPressed`, `dualPad`, 可选 `keys` 键帽表） | `shift` 表示当前大写层，包含 LT 按住和单次 Shift。快捷键占用修饰键时 `blocked` 为真 |
+| `keyboard` | `state`（`session`, `revision`, `visible`, `selected`, `rightSelected`, `shift`, `symbols`, `blocked`, `pressed`, `rightPressed`, `dualPad`, `dockBottom`, 可选 `keys` 键帽表） | `dockBottom` 默认为假，表示贴顶。移动后更新 `revision` 并取消旧位置的按压。`shift` 表示当前大写层，包含 LT 按住和单次 Shift。快捷键占用修饰键时 `blocked` 为真 |
 | `log` | `level`（`info`/`warn`/`error`）, `message` | 诊断日志条目 |
