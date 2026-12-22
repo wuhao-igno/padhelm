@@ -279,23 +279,37 @@ internal sealed class KeyboardOverlay : Forms.Form
         using var specialKey = new SolidBrush(Theme(0xC9D7E7, 0x29374A));
         using var selected = new SolidBrush(Theme(0x087466, 0x7DE7CF));
         using var pressed = new SolidBrush(Theme(0x05483F, 0xCAFFF2));
+        using var rightSelected = new SolidBrush(Theme(0x3C51C6, 0x94ACFF));
+        using var rightPressed = new SolidBrush(Theme(0x26358F, 0xD1DFFF));
         using var onAccent = new SolidBrush(Theme(0xFFFFFF, 0x102E30));
         using var outline = new Pen(Theme(0x005BCC, 0x90C6FF), 3 * scale);
+        using var rightBadge = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Near };
         void Tile(int id, RectangleF rect, string label, Font font, bool special)
         {
             bool left = state.Selected == id;
-            bool down = held == id || left && state.Pressed;
+            bool right = state.RightSelected == id;
+            bool leftDown = left && state.Pressed;
+            bool rightDown = right && state.RightPressed;
+            bool down = held == id || leftDown || rightDown;
             bool active = label == "Shift" && state.Shift || label == "ABC" && state.Symbols;
             using var path = Rounded(rect, 9 * scale);
-            var fill = down ? pressed : left || active ? selected : special ? specialKey : normal;
+            var fill = rightDown && !leftDown && held != id
+                ? rightPressed
+                : down ? pressed : left || active ? selected : right ? rightSelected : special ? specialKey : normal;
             g.FillPath(fill, path);
             if (hover == id) g.DrawPath(outline, path);
-            g.DrawString(label, font, left || down || active ? onAccent : ink, rect, format);
+            g.DrawString(label, font, left || right || down || active ? onAccent : ink, rect, format);
             if (left) g.DrawString("L", small, onAccent, rect.Left + 3 * scale, rect.Top);
+            if (right) g.DrawString("R", small, onAccent, new RectangleF(rect.Left, rect.Top, rect.Width - 3 * scale, rect.Height), rightBadge);
         }
 
         if (state.Blocked)
             g.DrawString("松开 LT 继续输入", fn, ink, 20 * scale, 13 * scale);
+        else if (state.DualPad)
+        {
+            g.DrawString("双板打字 · 轻按输入", fn, selected, 20 * scale, 13 * scale);
+            g.DrawString("左板(L)左侧 · 右板(R)右侧 · RT 轮盘可切回鼠标", small, ink, 240 * scale, 17 * scale);
+        }
         else
         {
             g.DrawString("左板选键 · 轻按输入", fn, selected, 20 * scale, 13 * scale);

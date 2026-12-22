@@ -148,6 +148,15 @@ public sealed partial class MainWindow
         catch (Exception ex) { AppendLog("麦克风提示失败：" + ex.Message); }
     });
 
+    private void OnKeyboardModeReceived(bool dualPad, string message) => _dispatcherQueue.TryEnqueue(() =>
+    {
+        if (_exiting) return;
+        _uiConfig.KeyboardDualPad = dualPad;
+        AppendLog("软键盘右板模式：" + message);
+        try { (_overlay ??= new RadialOverlay()).Notify(true, message, "软键盘右板模式"); }
+        catch (Exception ex) { AppendLog("键盘模式提示失败：" + ex.Message); }
+    });
+
     private void PreviewRadial_Click(object sender, RoutedEventArgs e)
     {
         try { (_overlay ??= new RadialOverlay()).Preview(_uiConfig.RightTriggerHold.RadialMenu); }

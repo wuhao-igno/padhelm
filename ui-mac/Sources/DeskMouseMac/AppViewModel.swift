@@ -318,6 +318,10 @@ final class AppViewModel: ObservableObject {
                         self.config?.rightTriggerHold.radialMenu.rotationOffsetDegrees ?? 0)
                 case .keyboard(let frame):
                     self.handleKeyboardFrame(frame)
+                case .keyboardMode(let dualPad, let message):
+                    self.config?.keyboardDualPad = dualPad
+                    self.overlay.notify(true, message, title: "软键盘右板模式")
+                    self.appendLog(level: "info", message: "软键盘右板模式已切换为：\(message)")
                 case .microphone(let ok, let message):
                     self.overlay.notify(ok, message)
                     self.appendLog(level: ok ? "info" : "warn", message: message)

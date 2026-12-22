@@ -12,7 +12,7 @@ private final class RadialOverlayState: ObservableObject {
     enum Content {
         case hidden
         case wheel(items: [RadialItem], index: Int, rotation: Double, preview: Bool)
-        case notification(ok: Bool, message: String)
+        case notification(title: String, ok: Bool, message: String)
     }
 
     @Published var content: Content = .hidden
@@ -83,11 +83,12 @@ final class RadialOverlay {
         }
     }
 
-    func notify(_ ok: Bool, _ message: String) {
+    func notify(_ ok: Bool, _ message: String, title: String? = nil) {
         guard session == nil else { return }
         timeout?.cancel()
         locateToPointerScreen()
-        state.content = .notification(ok: ok, message: message)
+        let heading = title ?? (ok ? "当前麦克风" : "未切换")
+        state.content = .notification(title: heading, ok: ok, message: message)
         panel.orderFrontRegardless()
         timeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_700_000_000)
@@ -116,9 +117,9 @@ private struct RadialOverlayRootView: View {
                 Color.clear
             case .wheel(let items, let index, let rotation, let preview):
                 Wheel(items: items, index: index, rotation: rotation, preview: preview)
-            case .notification(let ok, let message):
+            case .notification(let title, let ok, let message):
                 VStack(spacing: 10) {
-                    Text(ok ? "当前麦克风" : "未切换")
+                    Text(title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(ok ? Color(red: 0.82, green: 0.78, blue: 1) : .orange)
                     Text(message)
@@ -240,11 +241,13 @@ private struct WheelButton: View {
         "mic": "mic",
         "screenshot": "viewfinder",
         "switch": "rectangle.on.rectangle",
+        "launcher": "magnifyingglass",
         "copy": "doc.on.doc",
         "paste": "doc.on.clipboard",
         "enter": "checkmark",
         "escape": "arrow.turn.down.left",
         "keyboard": "keyboard",
+        "keyboard-mode": "rectangle.split.2x1",
     ]
 
     var body: some View {

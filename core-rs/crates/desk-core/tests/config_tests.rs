@@ -213,6 +213,13 @@ fn action_binding_parses_system_action_and_rejects_none_or_numeric() {
     );
     assert_eq!(sys.to_string(), "SystemAction: ToggleTouchKeyboard");
 
+    let dual = ActionBinding::try_parse("systemaction: togglekeyboarddualpad").unwrap();
+    assert_eq!(
+        dual.as_system_action(),
+        Some(SystemActionType::ToggleKeyboardDualPad)
+    );
+    assert_eq!(dual.to_string(), "SystemAction: ToggleKeyboardDualPad");
+
     assert!(ActionBinding::try_parse("SystemAction: None").is_none());
     assert!(ActionBinding::try_parse("SystemAction: 1").is_none());
     assert!(ActionBinding::try_parse("SystemAction: Unknown").is_none());
@@ -318,6 +325,7 @@ fn missing_optional_fields_in_json_preserve_defaults() {
     let cfg = AppConfig::from_json_str(legacy_json).unwrap();
     assert!(cfg.trackpad_haptics_enabled);
     assert_eq!(cfg.trackpad_haptics_strength, TrackpadHapticStrength::Medium);
+    assert!(!cfg.keyboard_dual_pad);
     assert!(ConfigValidator::is_valid(&cfg));
 }
 

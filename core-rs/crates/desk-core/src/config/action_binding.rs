@@ -143,6 +143,8 @@ pub enum SystemActionType {
     ToggleTouchKeyboard = 1,
     /// 在选定的系统输入设备间循环。
     CycleMicrophone = 2,
+    /// 切换浮动键盘右触控板模式（双触控板打字 / 右板保持鼠标）。
+    ToggleKeyboardDualPad = 3,
 }
 
 impl SystemActionType {
@@ -152,6 +154,7 @@ impl SystemActionType {
             Self::None => "None",
             Self::ToggleTouchKeyboard => "ToggleTouchKeyboard",
             Self::CycleMicrophone => "CycleMicrophone",
+            Self::ToggleKeyboardDualPad => "ToggleKeyboardDualPad",
         }
     }
 
@@ -162,6 +165,8 @@ impl SystemActionType {
             Some(Self::ToggleTouchKeyboard)
         } else if trimmed.eq_ignore_ascii_case("CycleMicrophone") {
             Some(Self::CycleMicrophone)
+        } else if trimmed.eq_ignore_ascii_case("ToggleKeyboardDualPad") {
+            Some(Self::ToggleKeyboardDualPad)
         } else {
             None
         }

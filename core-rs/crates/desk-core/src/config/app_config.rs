@@ -180,6 +180,9 @@ pub struct AppConfig {
     /// 触控板触觉反馈强度，默认 `Medium`。
     #[serde(default)]
     pub trackpad_haptics_strength: TrackpadHapticStrength,
+    /// 浮动软键盘打开时是否启用双触控板打字（`true` 时右板与左板一样用于软键盘打字，`false` 时右板保持鼠标模式）。
+    #[serde(default)]
+    pub keyboard_dual_pad: bool,
     /// 手柄按键 → 动作绑定。
     #[serde(default)]
     pub bindings: BTreeMap<String, ActionBinding>,
@@ -236,6 +239,7 @@ impl Default for AppConfig {
             invert_horizontal_scroll: false,
             trackpad_haptics_enabled: true,
             trackpad_haptics_strength: TrackpadHapticStrength::Medium,
+            keyboard_dual_pad: false,
             bindings: BTreeMap::new(),
             left_trigger_hold: TriggerHoldLayerConfig::default(),
             right_trigger_hold: RightTriggerHoldConfig::default(),
@@ -267,6 +271,8 @@ struct RawAppConfig {
     trackpad_haptics_enabled: bool,
     #[serde(default)]
     trackpad_haptics_strength: TrackpadHapticStrength,
+    #[serde(default)]
+    keyboard_dual_pad: bool,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     bindings: Option<Option<BTreeMap<String, ActionBinding>>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -401,6 +407,7 @@ impl RawAppConfig {
             invert_horizontal_scroll: self.invert_horizontal_scroll,
             trackpad_haptics_enabled: self.trackpad_haptics_enabled,
             trackpad_haptics_strength: self.trackpad_haptics_strength,
+            keyboard_dual_pad: self.keyboard_dual_pad,
             bindings,
             left_trigger_hold,
             right_trigger_hold,

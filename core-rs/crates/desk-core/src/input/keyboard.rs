@@ -1,4 +1,4 @@
-//! 浮动键盘的唯一键位表、左板压力判定与浮层会话。只接收键位编号，不接收任意文本。
+//! 浮动键盘的唯一键位表、左右板压力判定与浮层会话。只接收键位编号，不接收任意文本。
 use super::{ControllerButton as Button, ControllerState, TouchpadState, VirtualKeyCode as Vk};
 use serde::Serialize;
 
@@ -30,21 +30,21 @@ const ROWS: [&str; 5] = [
     "QWERTYUIOP",
     "ASDFGHJKL⌫",
     "⇧ZXCVBNM↵",
-    "符,空.-+←→",
+    "符英控,空.-+←→",
 ];
 const SYMBOLS: [&str; 5] = [
     "!@#$%^&*()",
     "~_+-=[]{}|",
     "<>:;\"/?'@⌫",
     "⇧`\\()&*%↵",
-    "字,空.-+←→",
+    "字英控,空.-+←→",
 ];
 const WIDTHS: [&[u8]; 5] = [
     &[10; 10],
     &[10; 10],
     &[9, 9, 9, 9, 9, 9, 9, 9, 9, 19],
     &[14, 10, 10, 10, 10, 10, 10, 10, 16],
-    &[14, 10, 36, 8, 8, 8, 8, 8],
+    &[10, 10, 10, 8, 22, 8, 8, 8, 8, 8],
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -62,10 +62,13 @@ pub struct KeyboardView {
     pub revision: u32,
     pub visible: bool,
     pub selected: Option<usize>,
+    pub right_selected: Option<usize>,
     pub shift: bool,
     pub symbols: bool,
     pub blocked: bool,
     pub pressed: bool,
+    pub right_pressed: bool,
+    pub dual_pad: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -84,6 +87,7 @@ pub struct Keyboard {
     last_sent: KeyboardView,
     keys: Vec<KeyCap>,
     latched: bool,
+    right_latched: bool,
     awaiting_since: Option<u64>,
     repeat: Option<RepeatState>,
 }
@@ -91,6 +95,15 @@ pub struct Keyboard {
 impl Keyboard {
     pub fn enable(&mut self) {
         self.enabled = true;
+    }
+
+    pub fn set_dual_pad(&mut self, dual_pad: bool) {
+        self.view.dual_pad = dual_pad;
+        if !dual_pad {
+            self.view.right_selected = None;
+            self.view.right_pressed = false;
+            self.right_latched = false;
+        }
     }
 
     pub fn is_repeating(&self) -> bool {
@@ -104,7 +117,12 @@ impl Keyboard {
     pub(super) fn close(&mut self) {
         self.open = false;
         self.view.visible = false;
+        self.view.selected = None;
+        self.view.right_selected = None;
+        self.view.pressed = false;
+        self.view.right_pressed = false;
         self.latched = false;
+        self.right_latched = false;
         self.awaiting_since = None;
         self.repeat = None;
     }
@@ -114,12 +132,16 @@ impl Keyboard {
             self.close();
             return;
         }
+        let dual_pad = self.view.dual_pad;
         self.open = true;
         self.view = KeyboardView {
             session: self.view.session.wrapping_add(1),
             visible: true,
+            dual_pad,
             ..Default::default()
         };
+        self.latched = false;
+        self.right_latched = false;
         self.awaiting_since = Some(now);
         self.repeat = None;
         self.rebuild();
@@ -127,7 +149,12 @@ impl Keyboard {
 
     pub(super) fn suspend(&mut self) {
         self.view.visible = false;
+        self.view.selected = None;
+        self.view.right_selected = None;
+        self.view.pressed = false;
+        self.view.right_pressed = false;
         self.latched = false;
+        self.right_latched = false;
         self.awaiting_since = None;
         self.repeat = None;
     }
@@ -164,12 +191,13 @@ impl Keyboard {
     }
 
     /// 只在轻按或实体按压的共同上升沿返回键号，按住滑动不连发。
+    /// 返回 `(左板命中键号, 右板命中键号)`；未开启双触控板模式时右板始终为 `None`。
     pub(super) fn update(
         &mut self,
         state: &ControllerState,
         now: u64,
         blocked: bool,
-    ) -> Option<usize> {
+    ) -> (Option<usize>, Option<usize>) {
         let v = &mut self.view;
         if !v.visible {
             v.session = v.session.wrapping_add(1);
@@ -177,26 +205,63 @@ impl Keyboard {
             self.awaiting_since = Some(now);
         }
         v.blocked = blocked;
-        let pad = state.left_touchpad;
-        let down = pad.light_pressed(state.is_pressed(Button::LEFT_TRACKPAD_CLICK), self.latched);
-        let rising = down && !self.latched;
-        self.latched = down;
+        let waiting = blocked || self.awaiting_since.is_some();
 
-        // 等待浮层或 LT 占用时也跟踪按压，恢复后必须先松开才允许输入。
-        if blocked || self.awaiting_since.is_some() {
+        let left_pad = state.left_touchpad;
+        let left_down =
+            left_pad.light_pressed(state.is_pressed(Button::LEFT_TRACKPAD_CLICK), self.latched);
+        let left_rising = left_down && !self.latched;
+        self.latched = left_down;
+
+        let left_hit = if waiting {
             v.selected = if blocked {
                 None
             } else {
-                hit(&self.keys, pad, None)
+                hit(&self.keys, left_pad, 0.0, 56.0, None)
             };
             v.pressed = false;
-            return None;
-        }
-        if !down || !v.pressed {
-            v.selected = hit(&self.keys, pad, v.selected);
-        }
-        v.pressed = down && (rising || v.pressed) && v.selected.is_some();
-        v.selected.filter(|_| rising)
+            None
+        } else {
+            if !left_down || !v.pressed {
+                v.selected = hit(&self.keys, left_pad, 0.0, 56.0, v.selected);
+            }
+            v.pressed = left_down && (left_rising || v.pressed) && v.selected.is_some();
+            v.selected.filter(|_| left_rising)
+        };
+
+        let right_hit = if v.dual_pad {
+            let right_pad = state.right_touchpad;
+            let right_down = right_pad.light_pressed(
+                state.is_pressed(Button::RIGHT_TRACKPAD_CLICK),
+                self.right_latched,
+            );
+            let right_rising = right_down && !self.right_latched;
+            self.right_latched = right_down;
+
+            if waiting {
+                v.right_selected = if blocked {
+                    None
+                } else {
+                    hit(&self.keys, right_pad, 44.0, 56.0, None)
+                };
+                v.right_pressed = false;
+                None
+            } else {
+                if !right_down || !v.right_pressed {
+                    v.right_selected = hit(&self.keys, right_pad, 44.0, 56.0, v.right_selected);
+                }
+                v.right_pressed =
+                    right_down && (right_rising || v.right_pressed) && v.right_selected.is_some();
+                v.right_selected.filter(|_| right_rising)
+            }
+        } else {
+            v.right_selected = None;
+            v.right_pressed = false;
+            self.right_latched = false;
+            None
+        };
+
+        (left_hit, right_hit)
     }
 
     fn rebuild(&mut self) {
@@ -209,6 +274,8 @@ impl Keyboard {
                     '空' => "空格".into(),
                     '符' => "#+=".into(),
                     '字' => "ABC".into(),
+                    '英' => "⇧切".into(),
+                    '控' => "Ctrl切".into(),
                     '⇧' => "Shift".into(),
                     '↵' => "回车".into(),
                     '⌫' => "退格".into(),
@@ -290,6 +357,9 @@ impl Keyboard {
         let (key, shift) = match cap.label.as_str() {
             // 主层的 + 对应物理 =/+ 键，输入法翻页不附带 Shift。符号层仍输入字面加号。
             "+" if !self.view.symbols => (Vk::Equals, self.view.shift),
+            // 独立的语言/中英文切换键：直接发送真实单键 Shift / Ctrl 按下抬起，不走粘滞大写层。
+            "⇧切" => (Vk::LeftShift, false),
+            "Ctrl切" => (Vk::LeftControl, false),
             "空格" => (Vk::Space, false),
             "回车" => (Vk::Return, false),
             "退格" => (Vk::Backspace, false),
@@ -305,11 +375,17 @@ impl Keyboard {
     }
 }
 
-fn hit(keys: &[KeyCap], pad: TouchpadState, previous: Option<usize>) -> Option<usize> {
+fn hit(
+    keys: &[KeyCap],
+    pad: TouchpadState,
+    x_offset: f64,
+    x_span: f64,
+    previous: Option<usize>,
+) -> Option<usize> {
     if !pad.down || !pad.x.is_finite() || !pad.y.is_finite() {
         return None;
     }
-    let x = pad.x.clamp(0., 1.) * 56.;
+    let x = x_offset + pad.x.clamp(0., 1.) * x_span;
     let y = pad.y.clamp(0., 1.) * 5.;
     // 键边留出细小的回差，避免按压位移把选中的键推到邻格。
     if let Some(k) = previous.and_then(|p| keys.get(p)) {

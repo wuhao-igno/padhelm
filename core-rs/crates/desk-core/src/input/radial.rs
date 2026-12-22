@@ -10,6 +10,9 @@ pub trait IRadialMenuHost: Send + Sync {
     /// 将本次操作的设备顺序交给后台线程。
     fn cycle_microphone(&self, _ids: &[String]) {}
 
+    /// 软键盘右板模式切换通知（`true` = 双触控板打字，`false` = 右板保持鼠标）。
+    fn on_keyboard_dual_pad_changed(&self, _dual_pad: bool) {}
+
     /// 打开时取映射器已经生效的快照，避免热重载与界面标签不同步。
     fn open_menu(&self, session_id: i32, options: &RadialMenuOptions) {
         self.open(session_id, options.items.len());

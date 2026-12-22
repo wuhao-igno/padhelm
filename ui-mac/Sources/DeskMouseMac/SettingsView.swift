@@ -344,6 +344,11 @@ struct SettingsView: View {
                         set: { vm.updateConfigField(key: "invertHorizontalScroll", value: $0 ? "true" : "false") }
                     ))
 
+                    Toggle("浮动键盘启用双触控板打字（右板同左板打字，关闭则保持鼠标）", isOn: Binding(
+                        get: { cfg.keyboardDualPad },
+                        set: { vm.updateConfigField(key: "keyboardDualPad", value: $0 ? "true" : "false") }
+                    ))
+
                     HStack {
                         Toggle("启用触控板 LRA 触觉反馈", isOn: Binding(
                             get: { cfg.trackpadHapticsEnabled },

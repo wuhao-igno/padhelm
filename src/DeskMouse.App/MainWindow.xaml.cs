@@ -150,6 +150,7 @@ public sealed partial class MainWindow : Window
         _daemonHost.StatusReceived += OnDaemonStatusReceived;
         _daemonHost.RadialEventReceived += OnDaemonRadialEventReceived;
         _daemonHost.KeyboardReceived += OnKeyboardReceived;
+        _daemonHost.KeyboardModeReceived += OnKeyboardModeReceived;
         _daemonHost.MicrophoneReceived += OnMicrophoneReceived;
         _daemonHost.LogReceived += OnDaemonLogReceived;
         _daemonHost.ProcessExited += OnDaemonProcessExited;
@@ -572,6 +573,7 @@ public sealed partial class MainWindow : Window
         _keyboard?.Dispose();
         _keyboard = null;
         _overlay = null;
+        _daemonHost.KeyboardModeReceived -= OnKeyboardModeReceived;
         _daemonHost.MicrophoneReceived -= OnMicrophoneReceived;
         StopTimers();
 

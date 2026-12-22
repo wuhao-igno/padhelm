@@ -414,6 +414,9 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         }
 
         engine.tick();
+        if engine.take_config_persisted() {
+            config_watcher.refresh_baseline();
+        }
 
         if let Some(ref s) = sink {
             if let Some(state) = engine.keyboard_mut().and_then(|k| k.event()) {

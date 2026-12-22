@@ -7,7 +7,8 @@ public sealed record KeyboardCap(int Row, int X, int Width, string Label);
 
 /// <summary>键盘浮层只接收选键状态；键帽表仅在打开或切换布局时发送。</summary>
 public sealed record KeyboardFrame(ulong Session, uint Revision, bool Visible,
-    int? Selected, bool Shift, bool Symbols, bool Blocked, bool Pressed, KeyboardCap[]? Keys);
+    int? Selected, bool Shift, bool Symbols, bool Blocked, bool Pressed, KeyboardCap[]? Keys,
+    int? RightSelected = null, bool RightPressed = false, bool DualPad = false);
 
 /// <summary>守护进程运行时状态枚举（与 Rust `RuntimeState` 对齐）。</summary>
 public enum DaemonRuntimeState
@@ -222,6 +223,7 @@ public sealed class DaemonAppConfig
     public bool InvertHorizontalScroll { get; set; }
     public bool TrackpadHapticsEnabled { get; set; } = true;
     public DaemonTrackpadHapticStrength TrackpadHapticsStrength { get; set; } = DaemonTrackpadHapticStrength.Medium;
+    public bool KeyboardDualPad { get; set; }
     public Dictionary<string, string> Bindings { get; set; } = new(StringComparer.Ordinal);
     public DaemonTriggerHoldLayerConfig LeftTriggerHold { get; set; } = new();
     public DaemonRightTriggerHoldConfig RightTriggerHold { get; set; } = new();

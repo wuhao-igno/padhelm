@@ -66,10 +66,13 @@ struct KeyboardFrameDTO: Codable, Equatable {
     let revision: UInt32
     let visible: Bool
     let selected: Int?
+    let rightSelected: Int?
     let shift: Bool
     let symbols: Bool
     let blocked: Bool
     let pressed: Bool
+    let rightPressed: Bool
+    let dualPad: Bool
     let keys: [KeyboardCapDTO]?
 }
 
@@ -115,7 +118,9 @@ struct MacActionOption: Identifiable, Equatable {
         MacActionOption(label: "音量+", action: "Key: VolumeUp"),
         MacActionOption(label: "音量-", action: "Key: VolumeDown"),
         MacActionOption(label: "静音", action: "Key: VolumeMute"),
+        MacActionOption(label: "全局工具（Option+Space）", shortLabel: "Opt+Space 工具", action: "KeyCombo: LeftAlt+Space"),
         MacActionOption(label: "切换浮动键盘", shortLabel: "浮动键盘", action: "SystemAction: ToggleTouchKeyboard"),
+        MacActionOption(label: "切换键盘双板模式", shortLabel: "键盘双板模式", action: "SystemAction: ToggleKeyboardDualPad"),
         MacActionOption(label: "切换麦克风", shortLabel: "切换麦克风", action: "SystemAction: CycleMicrophone"),
     ]
 
@@ -183,6 +188,7 @@ struct AppConfigDTO: Codable, Equatable {
     var invertHorizontalScroll: Bool
     var trackpadHapticsEnabled: Bool
     var trackpadHapticsStrength: String
+    var keyboardDualPad: Bool
     var bindings: [String: String]
     var leftTriggerHold: LeftTriggerHoldDTO
     var rightTriggerHold: RightTrigger
@@ -217,6 +223,7 @@ enum DaemonControlEvent {
     case log(level: String, message: String)
     case radial(action: String, sessionId: UInt64, activeIndex: Int, items: [RadialItem])
     case keyboard(KeyboardFrameDTO)
+    case keyboardMode(dualPad: Bool, message: String)
     case microphone(Bool, String)
     case unknown(raw: String)
 }
@@ -234,6 +241,7 @@ struct RawControlEventEnvelope: Decodable {
     let activeIndex: Int?
     let items: [RadialItem]?
     let state: KeyboardFrameDTO?
+    let dualPad: Bool?
     let ok: Bool?
 
     func toEvent(raw: String) -> DaemonControlEvent {
@@ -248,6 +256,8 @@ struct RawControlEventEnvelope: Decodable {
         case "log":
             return .log(level: level ?? "info", message: message ?? "")
         case "microphone": return .microphone(ok ?? false, message ?? "")
+        case "keyboardMode":
+            return .keyboardMode(dualPad: dualPad ?? false, message: message ?? "")
         case "keyboard":
             if let state {
                 return .keyboard(state)

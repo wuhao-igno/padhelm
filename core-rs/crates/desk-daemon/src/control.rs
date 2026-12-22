@@ -83,6 +83,9 @@ pub enum ControlEvent {
     },
     /// 后台切换结果，供桌面浮层短暂显示。
     Microphone { ok: bool, message: String },
+    /// 软键盘右板模式切换结果，供桌面浮层短暂显示并同步界面状态。
+    #[serde(rename_all = "camelCase")]
+    KeyboardMode { dual_pad: bool, message: String },
     /// 诊断日志事件。
     Log { level: LogLevel, message: String },
 }
@@ -189,6 +192,17 @@ impl<W: Write + Send + 'static> IRadialMenuHost for NdjsonRadialMenuHost<W> {
                 ok: false, message: "系统音频繁忙，请稍后重试".into(),
             });
         }
+    }
+
+    fn on_keyboard_dual_pad_changed(&self, dual_pad: bool) {
+        self.sink.emit(&ControlEvent::KeyboardMode {
+            dual_pad,
+            message: if dual_pad {
+                "双触控板打字".into()
+            } else {
+                "右板鼠标模式".into()
+            },
+        });
     }
 
     fn open_menu(&self, session_id: i32, options: &desk_core::config::RadialMenuOptions) {

@@ -876,3 +876,61 @@ fn control_protocol_parses_keyboard_toggle_keydown_and_cancel_press() {
         }
     );
 }
+
+#[test]
+fn cli_supports_keyboard_dual_pad_config_radial_presets_and_mode_event() {
+    let env = MockCliEnv::default();
+    let tmp = TempDirGuard::new("kbd-dual-pad");
+    let cfg = tmp.path.join("config.json");
+    let cfg_s = cfg.to_string_lossy().to_string();
+
+    let (code, out, err) = run_cli(
+        &env,
+        &[
+            "--config",
+            &cfg_s,
+            "config",
+            "set",
+            "keyboardDualPad",
+            "true",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["value"], true);
+    assert_eq!(v["config"]["keyboardDualPad"], true);
+
+    let (code, out, err) = run_cli(&env, &["--config", &cfg_s, "radial", "set", "6", "keyboard-mode"]);
+    assert_eq!(code, 0, "stderr={err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["config"]["rightTriggerHold"]["radialMenu"]["items"][6]["action"],
+        "SystemAction: ToggleKeyboardDualPad"
+    );
+
+    let (code, out, err) = run_cli(&env, &["--config", &cfg_s, "radial", "set", "4", "launcher"]);
+    assert_eq!(code, 0, "stderr={err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["config"]["rightTriggerHold"]["radialMenu"]["items"][4]["action"],
+        "KeyCombo: LeftAlt+Space"
+    );
+
+    let sink = Arc::new(NdjsonEventSink::new(Vec::<u8>::new()));
+    let host = NdjsonRadialMenuHost::new(sink.clone(), Vec::new());
+    host.on_keyboard_dual_pad_changed(true);
+    host.on_keyboard_dual_pad_changed(false);
+    drop(host);
+    let raw = String::from_utf8(Arc::try_unwrap(sink).ok().unwrap().into_inner().unwrap()).unwrap();
+    let lines: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["event"], "keyboardMode");
+    assert_eq!(lines[0]["dualPad"], true);
+    assert_eq!(lines[1]["event"], "keyboardMode");
+    assert_eq!(lines[1]["dualPad"], false);
+}

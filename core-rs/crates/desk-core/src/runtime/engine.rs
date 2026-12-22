@@ -83,6 +83,7 @@ where
     pause_requested: bool,
     suspended: bool,
     reload_requested: bool,
+    config_persisted: bool,
     running: bool,
     on_status_changed: Option<StatusChangedCallback>,
 }
@@ -153,6 +154,7 @@ where
             pause_requested: false,
             suspended: false,
             reload_requested: false,
+            config_persisted: false,
             running: false,
             on_status_changed: None,
         })
@@ -355,6 +357,11 @@ where
         }
     }
 
+    /// 取出“引擎内部已持久化配置变更”标志（供守护进程刷新热重载基线，避免自我触发重载）。
+    pub fn take_config_persisted(&mut self) -> bool {
+        std::mem::take(&mut self.config_persisted)
+    }
+
     /// 推进一个轮询周期（由宿主的 8ms 循环或离线集成测试直接调用）。
     pub fn tick(&mut self) {
         if !self.running {
@@ -454,6 +461,13 @@ where
 
         if let Some(mapper) = self.mapper.as_mut() {
             mapper.process(&snapshot, &mut self.injector);
+            let next_dual = mapper.config().keyboard_dual_pad;
+            if next_dual != self.config.keyboard_dual_pad {
+                self.config.keyboard_dual_pad = next_dual;
+                if self.config_store.save(&self.config).is_ok() {
+                    self.config_persisted = true;
+                }
+            }
         }
 
         self.publish(RuntimeState::Active, steam_state, &ctrl_name, None);

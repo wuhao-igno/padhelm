@@ -156,6 +156,7 @@ impl InputMapper {
             click_damp_accum_x: 0.0,
             click_damp_accum_y: 0.0,
         };
+        mapper.keyboard.set_dual_pad(mapper.config.keyboard_dual_pad);
         mapper.rebuild_bindings();
         mapper
     }
@@ -218,6 +219,7 @@ impl InputMapper {
     pub fn apply_config(&mut self, config: AppConfig, injector: &mut dyn IInputInjector) {
         self.reset_and_release(injector);
         self.config = config;
+        self.keyboard.set_dual_pad(self.config.keyboard_dual_pad);
         self.rebuild_bindings();
     }
 
@@ -274,7 +276,10 @@ impl InputMapper {
             return;
         }
         self.process_buttons(state.buttons, injector);
-        self.process_right_touchpad(state.right_touchpad, injector);
+        let dual_pad_typing = self.keyboard.open && self.config.keyboard_dual_pad;
+        if !dual_pad_typing {
+            self.process_right_touchpad(state.right_touchpad, injector);
+        }
         if self.keyboard.open {
             self.process_keyboard(state, injector);
         } else {
@@ -471,6 +476,9 @@ impl InputMapper {
         if self.keyboard.enabled && !self.radial_menu.is_open() {
             self.keyboard.toggle(self.clock.now_ms());
             self.reset_left_touchpad();
+            if self.config.keyboard_dual_pad {
+                self.reset_right_touchpad();
+            }
         }
     }
 
@@ -497,6 +505,9 @@ impl InputMapper {
             KeyboardAction::Dismiss | KeyboardAction::Fallback => {
                 self.keyboard.close();
                 self.reset_left_touchpad();
+                if self.config.keyboard_dual_pad {
+                    self.reset_right_touchpad();
+                }
                 if action == KeyboardAction::Fallback {
                     injector.system_action(crate::config::SystemActionType::ToggleTouchKeyboard);
                 }
@@ -542,13 +553,27 @@ impl InputMapper {
         if let Some((key, shift)) = self.keyboard.tick_repeat(now, self.left_layer_active) {
             self.emit_keyboard_stroke(key, shift, injector);
         }
-        let hit = self.keyboard.update(state, now, self.left_layer_active);
-        let selected = self.keyboard.view.selected;
-        if let Some(id) = hit {
+        let (left_hit, right_hit) = self.keyboard.update(state, now, self.left_layer_active);
+        let view = self.keyboard.view;
+        if let Some(id) = left_hit {
             self.pulse_trackpad_click_haptic(TrackpadSide::Left);
             self.type_key(id, injector);
-        } else if selected.is_some() && before.selected != selected && self.config.trackpad_haptics_enabled {
-            self.haptic_feedback.pulse_trackpad_tick(TrackpadSide::Left, self.config.trackpad_haptics_strength);
+        } else if view.selected.is_some()
+            && before.selected != view.selected
+            && self.config.trackpad_haptics_enabled
+        {
+            self.haptic_feedback
+                .pulse_trackpad_tick(TrackpadSide::Left, self.config.trackpad_haptics_strength);
+        }
+        if let Some(id) = right_hit {
+            self.pulse_trackpad_click_haptic(TrackpadSide::Right);
+            self.type_key(id, injector);
+        } else if view.right_selected.is_some()
+            && before.right_selected != view.right_selected
+            && self.config.trackpad_haptics_enabled
+        {
+            self.haptic_feedback
+                .pulse_trackpad_tick(TrackpadSide::Right, self.config.trackpad_haptics_strength);
         }
     }
 
@@ -563,6 +588,13 @@ impl InputMapper {
 
             if is_down {
                 if (was_open || self.keyboard.open) && button == ControllerButton::LEFT_TRACKPAD_CLICK {
+                    self.suppressed_until_release |= button;
+                    continue;
+                }
+                if (was_open || self.keyboard.open)
+                    && self.config.keyboard_dual_pad
+                    && button == ControllerButton::RIGHT_TRACKPAD_CLICK
+                {
                     self.suppressed_until_release |= button;
                     continue;
                 }
@@ -694,6 +726,15 @@ impl InputMapper {
             if action == crate::config::SystemActionType::ToggleTouchKeyboard && self.keyboard.enabled {
                 self.keyboard.toggle(self.clock.now_ms());
                 self.reset_left_touchpad();
+                if self.config.keyboard_dual_pad {
+                    self.reset_right_touchpad();
+                }
+            } else if action == crate::config::SystemActionType::ToggleKeyboardDualPad {
+                let next = !self.config.keyboard_dual_pad;
+                self.config.keyboard_dual_pad = next;
+                self.keyboard.set_dual_pad(next);
+                self.reset_right_touchpad();
+                self.radial_menu_host.on_keyboard_dual_pad_changed(next);
             } else if action == crate::config::SystemActionType::CycleMicrophone {
                 self.radial_menu_host.cycle_microphone(
                     &self.config.right_trigger_hold.radial_menu.microphone_ids,

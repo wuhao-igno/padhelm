@@ -70,11 +70,11 @@ internal sealed class RadialOverlay
         Render(g => RadialArtwork.Wheel(g, menu.Items, first, menu.RotationOffsetDegrees, true), 2.5);
     }
 
-    public void Notify(bool ok, string message)
+    public void Notify(bool ok, string message, string? title = null)
     {
         if (_session != null) return;
         Locate();
-        Render(g => RadialArtwork.Notification(g, ok, message), 1.6);
+        Render(g => RadialArtwork.Notification(g, ok, message, title), 1.6);
     }
 
     // 同一次按住期间固定显示屏与缩放，防止换方向时浮层跳动。

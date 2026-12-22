@@ -333,6 +333,18 @@ private struct KeyboardOverlayView: View {
             : Color(red: 0.792, green: 1.0, blue: 0.949)
     }
 
+    private var rightSelectedColor: Color {
+        isLight
+            ? Color(red: 0.235, green: 0.318, blue: 0.776)
+            : Color(red: 0.580, green: 0.675, blue: 1.0)
+    }
+
+    private var rightPressedColor: Color {
+        isLight
+            ? Color(red: 0.149, green: 0.208, blue: 0.561)
+            : Color(red: 0.820, green: 0.875, blue: 1.0)
+    }
+
     private var onAccentColor: Color {
         isLight ? .white : Color(red: 0.063, green: 0.180, blue: 0.188)
     }
@@ -387,6 +399,16 @@ private struct KeyboardOverlayView: View {
                 .font(.system(size: 19 * scale, weight: .semibold))
                 .foregroundColor(inkColor)
                 .offset(x: 20 * scale, y: 14 * scale)
+        } else if frame.dualPad {
+            HStack(spacing: 14 * scale) {
+                Text("双板打字模式 · 轻按输入")
+                    .font(.system(size: 19 * scale, weight: .semibold))
+                    .foregroundColor(selectedColor)
+                Text("左板(L)左侧 · 右板(R)右侧 · RT 轮盘可切回鼠标")
+                    .font(.system(size: 15 * scale))
+                    .foregroundColor(inkColor.opacity(0.85))
+            }
+            .offset(x: 20 * scale, y: 15 * scale)
         } else {
             HStack(spacing: 14 * scale) {
                 Text("左板选键 · 轻按输入")
@@ -432,13 +454,28 @@ private struct KeyboardOverlayView: View {
         frame: KeyboardFrameDTO
     ) -> some View {
         let isLeftSelected = frame.selected == id
-        let isDown = state.heldId == id || (isLeftSelected && frame.pressed)
+        let isRightSelected = frame.rightSelected == id
+        let isLeftDown = isLeftSelected && frame.pressed
+        let isRightDown = isRightSelected && frame.rightPressed
+        let isDown = state.heldId == id || isLeftDown || isRightDown
         let isActive = (label == "Shift" && frame.shift) || (label == "ABC" && frame.symbols)
         let isHovered = state.hoverId == id
-        let fill: Color = isDown
-            ? pressedColor
-            : (isLeftSelected || isActive ? selectedColor : (special ? specialKeyColor : normalKeyColor))
-        let fg: Color = (isLeftSelected || isDown || isActive) ? onAccentColor : inkColor
+        let fill: Color = {
+            if isRightDown && !isLeftDown && state.heldId != id {
+                return rightPressedColor
+            }
+            if isDown {
+                return pressedColor
+            }
+            if isLeftSelected || isActive {
+                return selectedColor
+            }
+            if isRightSelected {
+                return rightSelectedColor
+            }
+            return special ? specialKeyColor : normalKeyColor
+        }()
+        let fg: Color = (isLeftSelected || isRightSelected || isDown || isActive) ? onAccentColor : inkColor
 
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 9 * scale, style: .continuous)
@@ -458,6 +495,13 @@ private struct KeyboardOverlayView: View {
                     .font(.system(size: 13 * scale, weight: .bold))
                     .foregroundColor(onAccentColor)
                     .padding(.leading, 4 * scale)
+                    .padding(.top, 2 * scale)
+            }
+            if isRightSelected {
+                Text("R")
+                    .font(.system(size: 13 * scale, weight: .bold))
+                    .foregroundColor(onAccentColor)
+                    .frame(width: rect.width - 4 * scale, alignment: .trailing)
                     .padding(.top, 2 * scale)
             }
         }

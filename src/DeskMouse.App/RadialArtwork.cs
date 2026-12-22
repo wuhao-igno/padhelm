@@ -71,13 +71,13 @@ internal static class RadialArtwork
         Text(g, valid ? "松开执行" : "松开取消", 23, 92, 12, Color.FromArgb(198, 194, 219));
     }
 
-    public static void Notification(Graphics g, bool ok, string message)
+    public static void Notification(Graphics g, bool ok, string message, string? title = null)
     {
         Prepare(g);
         using var panel = Rounded(-153, -45, 306, 90, 22);
         using var fill = new SolidBrush(Panel);
         g.FillPath(fill, panel);
-        Text(g, ok ? "当前麦克风" : "未切换", -19, 260, 13, ok ? Lavender : Color.PeachPuff, true);
+        Text(g, title ?? (ok ? "当前麦克风" : "未切换"), -19, 260, 13, ok ? Lavender : Color.PeachPuff, true);
         Text(g, message, 10, 276, 16, Color.White, true, 46);
     }
 
@@ -192,10 +192,20 @@ internal static class RadialArtwork
                 Line(new(9, 10), new(4, 15), new(9, 20));
                 break;
             case "space": Line(new(3, 10), new(3, 16), new(21, 16), new(21, 10)); break;
+            case "launcher":
+                g.DrawEllipse(pen, 4, 4, 12, 12);
+                g.DrawLine(pen, 14.5f, 14.5f, 20, 20);
+                break;
             case "keyboard":
                 Box(2, 5, 20, 14);
                 for (var x = 6; x <= 18; x += 4) g.DrawLine(pen, x, 9, x, 10);
                 g.DrawLine(pen, 8, 15, 16, 15);
+                break;
+            case "keyboard-mode":
+                Box(2, 5, 20, 14);
+                g.DrawLine(pen, 12, 5, 12, 19);
+                g.DrawLine(pen, 6, 12, 8, 12);
+                g.DrawLine(pen, 16, 12, 18, 12);
                 break;
             default:
                 g.TranslateTransform(12, 12);

@@ -43,6 +43,7 @@ public sealed class DaemonProcessHost : IDisposable
     /// <summary>收到右扳机 8 扇区轮盘事件。</summary>
     public event Action<DaemonRadialEvent>? RadialEventReceived;
     public event Action<KeyboardFrame>? KeyboardReceived;
+    public event Action<bool, string>? KeyboardModeReceived;
     public event Action<bool, string>? MicrophoneReceived;
 
     /// <summary>收到守护进程日志或宿主诊断日志（level: info/warn/error, message）。</summary>
@@ -672,6 +673,10 @@ public sealed class DaemonProcessHost : IDisposable
                     break;
                 case "microphone":
                     MicrophoneReceived?.Invoke(root.GetProperty("ok").GetBoolean(),
+                        root.GetProperty("message").GetString() ?? "");
+                    break;
+                case "keyboardMode":
+                    KeyboardModeReceived?.Invoke(root.GetProperty("dualPad").GetBoolean(),
                         root.GetProperty("message").GetString() ?? "");
                     break;
 

@@ -212,6 +212,15 @@ const CONFIG_FIELDS: &[ConfigFieldInfo] = &[
         example_command: "desk-daemon.exe config set trackpadHapticsStrength High --json",
     },
     ConfigFieldInfo {
+        name: "keyboardDualPad",
+        field_type: "boolean",
+        description: "浮动软键盘打开时是否启用双触控板打字（true=右板与左板一样用于软键盘打字，false=右板保持鼠标模式）。",
+        default_value: || json!(false),
+        constraint: "true 或 false。",
+        allowed_values: Some(&["true", "false"]),
+        example_command: "desk-daemon.exe config set keyboardDualPad true --json",
+    },
+    ConfigFieldInfo {
         name: "steamCoexistenceMode",
         field_type: "enum",
         description: "Steam 共存策略：OffWhileSteam=检测到 Steam 自动礼让，退出后去抖恢复；OffOnlyInGame=仅游戏时礼让（推荐配 Steam 桌面清零）；Manual=不自动礼让，由用户手动控制。",
@@ -254,6 +263,7 @@ fn radial_presets() -> Vec<desk_core::config::RadialMenuItem> {
         ("mic", "切换麦克风", "SystemAction: CycleMicrophone"),
         ("screenshot", "截图", screenshot.as_str()),
         ("switch", "切换窗口", if mac { "KeyCombo: LeftWindows+Tab" } else { "KeyCombo: LeftAlt+Tab" }),
+        ("launcher", "全局工具", "KeyCombo: LeftAlt+Space"),
         ("copy", "复制", if mac { "KeyCombo: LeftWindows+C" } else { "KeyCombo: LeftControl+C" }),
         ("paste", "粘贴", if mac { "KeyCombo: LeftWindows+V" } else { "KeyCombo: LeftControl+V" }),
         ("enter", "确认", "Key: Return"),
@@ -262,6 +272,7 @@ fn radial_presets() -> Vec<desk_core::config::RadialMenuItem> {
     ];
     if cfg!(any(windows, target_os = "macos")) {
         actions.push(("keyboard", "浮动键盘", "SystemAction: ToggleTouchKeyboard"));
+        actions.push(("keyboard-mode", "键盘双板模式", "SystemAction: ToggleKeyboardDualPad"));
     }
     actions.push(("none", "留空", "None"));
     actions.into_iter().map(|(id, label, action)| desk_core::config::RadialMenuItem {
@@ -1293,6 +1304,11 @@ impl<'a, Out: Write, Err: Write, E: CliEnv> CliRunner<'a, Out, Err, E> {
         );
         let _ = writeln!(
             self.stdout,
+            "浮动键盘双触控板模式（keyboardDualPad）：{}",
+            config.keyboard_dual_pad
+        );
+        let _ = writeln!(
+            self.stdout,
             "LT 组合键层（leftTriggerHold.enabled）：{}（有效绑定 {} 条）",
             config.left_trigger_hold.enabled,
             config.count_effective_left_trigger_bindings()
@@ -2255,6 +2271,12 @@ fn apply_config_field(
             config.trackpad_haptics_strength = parsed;
             Ok((prev, json!(format!("{parsed:?}"))))
         }
+        "keyboardDualPad" => {
+            let parsed = parse_bool(raw_value, canonical_key)?;
+            let prev = json!(config.keyboard_dual_pad);
+            config.keyboard_dual_pad = parsed;
+            Ok((prev, json!(parsed)))
+        }
         "steamCoexistenceMode" => {
             let parsed = parse_coexistence_mode(raw_value)?;
             let prev = json!(format!("{:?}", config.steam_coexistence_mode));
@@ -2607,7 +2629,11 @@ fn build_schema_json() -> Value {
             "SystemAction: ToggleTouchKeyboard",
             "None"
         ],
-        "validSystemActionNames": [SystemActionType::ToggleTouchKeyboard.as_str(), SystemActionType::CycleMicrophone.as_str()],
+        "validSystemActionNames": [
+            SystemActionType::ToggleTouchKeyboard.as_str(),
+            SystemActionType::CycleMicrophone.as_str(),
+            SystemActionType::ToggleKeyboardDualPad.as_str()
+        ],
         "radialPresets": radial_presets(),
         "steamSyncSlots": steam_sync_slots,
         "steamSyncTarget": r"<Steam>\controller_base\templates\controller_triton_desk_mouse.vdf",
@@ -2633,6 +2659,7 @@ fn build_schema_json() -> Value {
                 r#"{"event":"status","status":{}}"#,
                 r#"{"event":"radial","action":"open|update|commit|cancel","sessionId":1,"activeIndex":0,"items":[]}"#,
                 r#"{"event":"microphone","ok":true,"message":"麦克风名称"}"#,
+                r#"{"event":"keyboardMode","dualPad":true,"message":"双触控板打字"}"#,
                 r#"{"event":"keyboard","state":{"session":1,"revision":1,"visible":false}}"#,
                 r#"{"event":"log","level":"info|warn|error","message":"..."}"#
             ]

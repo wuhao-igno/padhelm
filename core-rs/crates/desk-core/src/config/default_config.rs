@@ -38,6 +38,7 @@ impl DefaultConfig {
             invert_horizontal_scroll: false,
             trackpad_haptics_enabled: true,
             trackpad_haptics_strength: TrackpadHapticStrength::Medium,
+            keyboard_dual_pad: false,
             bindings: Self::create_bindings(),
             left_trigger_hold: Self::create_left_trigger_hold(),
             right_trigger_hold: RightTriggerHoldConfig::default(),

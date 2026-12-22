@@ -132,6 +132,7 @@ impl IHapticFeedback for RecordingHaptic {
 #[derive(Default)]
 struct RecordingRadialHost {
     cycles: Mutex<Vec<Vec<String>>>,
+    dual_pad_events: Mutex<Vec<bool>>,
     opened: Mutex<Vec<(i32, usize)>>,
     selections: Mutex<Vec<(i32, Option<usize>)>>,
     closes: Mutex<Vec<(i32, Option<usize>)>>,
@@ -140,6 +141,9 @@ struct RecordingRadialHost {
 impl IRadialMenuHost for RecordingRadialHost {
     fn cycle_microphone(&self, ids: &[String]) {
         self.cycles.lock().unwrap().push(ids.to_vec());
+    }
+    fn on_keyboard_dual_pad_changed(&self, dual_pad: bool) {
+        self.dual_pad_events.lock().unwrap().push(dual_pad);
     }
     fn open(&self, session_id: i32, item_count: usize) {
         self.opened.lock().unwrap().push((session_id, item_count));
@@ -179,9 +183,11 @@ mod keyboard {
         s.left_touchpad.pressure = 0.0;
         m.process(&s, &mut inj);
         let frame = m.keyboard.event().unwrap();
-        assert_eq!(frame.keys.unwrap().len(), 47);
+        assert_eq!(frame.keys.unwrap().len(), 49);
         assert!(frame.view.visible);
         assert_eq!(frame.view.selected, Some(23));
+        assert_eq!(frame.view.right_selected, None);
+        assert!(!frame.view.dual_pad);
         assert!(inj.system_actions.is_empty());
         m.keyboard_command(1, 1, Action::Ready, &mut inj);
         m.process(&s, &mut inj);
@@ -280,19 +286,178 @@ mod keyboard {
     #[test]
     fn paging_uses_unmodified_oem_keys_and_shift_still_types_plus() {
         let (mut m, _, mut inj, _) = start();
-        m.keyboard_command(1, 1, Action::Key(43), &mut inj);
-        m.keyboard_command(1, 1, Action::Key(44), &mut inj);
+        m.keyboard_command(1, 1, Action::Key(45), &mut inj);
+        m.keyboard_command(1, 1, Action::Key(46), &mut inj);
         assert_eq!(inj.key_events, [(K::Minus, true), (K::Minus, false),
             (K::Equals, true), (K::Equals, false)]);
         m.keyboard_command(1, 1, Action::Key(30), &mut inj);
-        m.keyboard_command(1, 2, Action::Key(44), &mut inj);
+        m.keyboard_command(1, 2, Action::Key(46), &mut inj);
         assert_eq!(&inj.key_events[4..], [(K::LeftShift, true), (K::Equals, true),
             (K::Equals, false), (K::LeftShift, false)]);
         let keys = m.keyboard.event().unwrap().keys.unwrap();
-        assert_eq!((&*keys[43].label, &*keys[44].label), ("-", "+"));
+        assert_eq!((&*keys[45].label, &*keys[46].label), ("-", "+"));
         for row in 0..5 {
             assert_eq!(keys.iter().filter(|k| k.row == row).map(|k| k.width).sum::<u8>(), 100);
         }
+    }
+
+    #[test]
+    fn language_switch_keys_emit_real_standalone_shift_and_ctrl_taps() {
+        let (mut m, _, mut inj, _) = start();
+        // 索引 40 = 「⇧切」，发送真实独立 LeftShift 按下/抬起，不进入粘滞大写层
+        m.keyboard_command(1, 1, Action::Key(40), &mut inj);
+        assert_eq!(inj.key_events, [(K::LeftShift, true), (K::LeftShift, false)]);
+        assert!(!m.keyboard.event().is_some_and(|e| e.view.shift));
+
+        // 索引 41 = 「Ctrl切」，发送真实独立 LeftControl 按下/抬起（适配 Rime 等单键 Ctrl 切中英）
+        inj.clear_log();
+        m.keyboard_command(1, 1, Action::Key(41), &mut inj);
+        assert_eq!(inj.key_events, [(K::LeftControl, true), (K::LeftControl, false)]);
+
+        // 切换到符号层后，两个语言切换键仍然可用且不附带额外修饰键
+        m.keyboard_command(1, 1, Action::Key(39), &mut inj);
+        let sym_keys = m.keyboard.event().unwrap().keys.unwrap();
+        assert_eq!((&*sym_keys[40].label, &*sym_keys[41].label), ("⇧切", "Ctrl切"));
+        inj.clear_log();
+        m.keyboard_command(1, 2, Action::Key(40), &mut inj);
+        m.keyboard_command(1, 2, Action::Key(41), &mut inj);
+        assert_eq!(
+            inj.key_events,
+            [
+                (K::LeftShift, true),
+                (K::LeftShift, false),
+                (K::LeftControl, true),
+                (K::LeftControl, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn dual_pad_keyboard_mode_uses_right_pad_for_typing_and_toggles_via_radial() {
+        use desk_core::config::RadialMenuItem;
+        let clock = Arc::new(ManualClock::at_2026_epoch());
+        let haptics = Arc::new(RecordingHaptic::default());
+        let radial_host = Arc::new(RecordingRadialHost::default());
+        let mut config = DefaultConfig::create();
+        config.right_trigger_hold.enabled = true;
+        config.right_trigger_hold.radial_menu.items = vec![
+            RadialMenuItem::default(),
+            RadialMenuItem::default(),
+            RadialMenuItem::default(),
+            RadialMenuItem::default(),
+            RadialMenuItem {
+                id: "launcher".into(),
+                label: "全局工具".into(),
+                action: ActionBinding::parse("KeyCombo: LeftAlt+Space").unwrap(),
+            },
+            RadialMenuItem::default(),
+            RadialMenuItem {
+                id: "keyboard-mode".into(),
+                label: "键盘双板模式".into(),
+                action: ActionBinding::SystemAction(SystemActionType::ToggleKeyboardDualPad),
+            },
+        ];
+
+        let mut m = InputMapper::with_dependencies(
+            config,
+            haptics.clone(),
+            clock.clone(),
+            radial_host.clone(),
+        );
+        m.keyboard.enable();
+        let mut inj = RecordingInjector::default();
+
+        // 1. 打开软键盘（默认鼠标模式）
+        let mut s = connected(B::VIEW, TouchpadState::UP, TouchpadState::UP);
+        m.process(&s, &mut inj);
+        let open_ev = m.keyboard.event().unwrap();
+        assert!(open_ev.view.visible && !open_ev.view.dual_pad);
+        m.keyboard_command(open_ev.view.session, open_ev.view.revision, Action::Ready, &mut inj);
+        s.buttons = B::NONE;
+        m.process(&s, &mut inj);
+
+        // 2. 按住 RT 推向左（扇区 6）松开，切换至双板打字模式
+        let (lx, ly) = stick_at(-90.0, 0.9);
+        s.right_trigger = 0.9;
+        s.right_stick_x = lx;
+        s.right_stick_y = ly;
+        m.process(&s, &mut inj);
+        assert!(!m.keyboard.event().unwrap().view.visible);
+        s.right_trigger = 0.0;
+        m.process(&s, &mut inj);
+
+        assert!(m.config().keyboard_dual_pad);
+        assert_eq!(*radial_host.dual_pad_events.lock().unwrap(), vec![true]);
+        let reopen = m.keyboard.event().unwrap();
+        assert!(reopen.view.visible && reopen.view.dual_pad);
+        m.keyboard_command(reopen.view.session, reopen.view.revision, Action::Ready, &mut inj);
+        s.right_stick_x = 0.0;
+        s.right_stick_y = 0.0;
+
+        // 3. 双板模式下右板在右半区选键、轻按输入，不移动鼠标、不触发鼠标左键
+        inj.clear_log();
+        s.right_touchpad = TouchpadState::new(true, 0.95, 0.3, 0.0); // x = 44 + 0.95*56 = 97.2 -> P(19)
+        m.process(&s, &mut inj);
+        assert!(inj.moves.is_empty());
+        let hover_ev = m.keyboard.event().unwrap();
+        assert_eq!(hover_ev.view.right_selected, Some(19));
+        assert!(!hover_ev.view.right_pressed);
+
+        s.right_touchpad.pressure = 0.12;
+        s.buttons = B::RIGHT_TRACKPAD_CLICK;
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events, [(K::P, true), (K::P, false)]);
+        assert!(inj.moves.is_empty() && inj.mouse_events.is_empty());
+
+        // 松开右板后再按左板，左右互不干扰
+        inj.clear_log();
+        s.buttons = B::NONE;
+        s.right_touchpad = TouchpadState::UP;
+        s.left_touchpad = pad(0.56, 0.5); // F(23)
+        m.process(&s, &mut inj);
+        assert_eq!(inj.key_events, [(K::F, true), (K::F, false)]);
+
+        // 4. 再次 RT 左向切回右板鼠标模式，右板恢复移动鼠标
+        s.left_touchpad = TouchpadState::UP;
+        s.right_trigger = 0.9;
+        s.right_stick_x = lx;
+        s.right_stick_y = ly;
+        m.process(&s, &mut inj);
+        s.right_trigger = 0.0;
+        m.process(&s, &mut inj);
+        assert!(!m.config().keyboard_dual_pad);
+        assert_eq!(*radial_host.dual_pad_events.lock().unwrap(), vec![true, false]);
+        let back_ev = m.keyboard.event().unwrap();
+        assert!(back_ev.view.visible && !back_ev.view.dual_pad);
+        m.keyboard_command(back_ev.view.session, back_ev.view.revision, Action::Ready, &mut inj);
+
+        inj.clear_log();
+        s.right_stick_x = 0.0;
+        s.right_stick_y = 0.0;
+        s.right_touchpad = TouchpadState::new(true, 0.3, 0.5, 0.0);
+        m.process(&s, &mut inj);
+        s.right_touchpad = TouchpadState::new(true, 0.6, 0.5, 0.0);
+        m.process(&s, &mut inj);
+        assert!(!inj.moves.is_empty());
+
+        // 5. RT 下向（扇区 4）触发 LeftAlt+Space（macOS Option+Space / Windows Alt+Space）
+        inj.clear_log();
+        let (dx, dy) = stick_at(180.0, 0.9);
+        s.right_trigger = 0.9;
+        s.right_stick_x = dx;
+        s.right_stick_y = dy;
+        m.process(&s, &mut inj);
+        s.right_trigger = 0.0;
+        m.process(&s, &mut inj);
+        assert_eq!(
+            inj.key_events,
+            [
+                (K::LeftAlt, true),
+                (K::Space, true),
+                (K::Space, false),
+                (K::LeftAlt, false),
+            ]
+        );
     }
 
     #[test]
@@ -403,11 +568,11 @@ mod keyboard {
         // 已打开时切换应关闭
         m.toggle_keyboard();
         assert!(!m.keyboard.event().unwrap().view.visible);
-        // 再次切换应重新打开并下发 47 个键帽
+        // 再次切换应重新打开并下发 49 个键帽
         m.toggle_keyboard();
         let frame = m.keyboard.event().unwrap();
         assert!(frame.view.visible);
-        assert_eq!(frame.keys.unwrap().len(), 47);
+        assert_eq!(frame.keys.unwrap().len(), 49);
         m.keyboard.ready(frame.view.session);
         m.process(&s, &mut inj);
         assert!(m.has_active_state());
